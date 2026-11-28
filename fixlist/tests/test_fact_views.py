@@ -58,6 +58,12 @@ class FactViewTests(LogAnalyzerApiBaseTestCase):
         })
         self.assertEqual(list(FactTagSource.objects.filter(fact=fact).values_list("tag_id", flat=True)), [other.pk])
 
+    def test_editor_shows_the_tag_sources_section(self):
+        fact = Fact.objects.create(name="Kaspersky installed")
+        response = self.client.get(reverse("fact_edit", args=[fact.pk]))
+        self.assertContains(response, "found by rules with a tag")
+        self.assertNotContains(response, '<fieldset class="tag-conditions" hidden>')
+
     def test_bad_tag_source_is_refused(self):
         fact = Fact.objects.create(name="Kaspersky installed")
         response = self.client.post(reverse("fact_edit", args=[fact.pk]), {
