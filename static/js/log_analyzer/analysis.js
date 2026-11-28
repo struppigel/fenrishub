@@ -530,7 +530,7 @@ function renderLineInspector(detailsPayload, entry) {
                 const matcherText = match.matcher ? ` | matcher: ${match.matcher}` : '';
                 const conditionsText = match._scope === 'conditional'
                     ? ' | if ' + (Array.isArray(match.conditions) ? match.conditions : []).map((condition) =>
-                        `${condition.require ? 'requires' : 'forbids'} "${condition.fact}" (${condition.scope})`
+                        `${condition.require ? 'requires' : 'forbids'} ${condition.is_tag ? 'tag ' : ''}"${condition.fact}" (${condition.scope})`
                     ).join(' and ') + ' (see the line\'s reasons)'
                     : '';
                 const priorityText = (match.priority !== undefined && match.priority !== null)

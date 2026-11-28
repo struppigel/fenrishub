@@ -18,6 +18,7 @@ from django.urls import reverse
 from django.core.paginator import Paginator
 from django.db import transaction
 from django.db.models import Q, Case, When
+from django.db.models.functions import Lower
 
 from .. import frst_extractors, script_matcher, spor_extractors
 from ..log_layout import normalize_block_text
@@ -569,8 +570,9 @@ def _apply_rule_edit(rule, form: dict, user) -> str | None:
                 set_rule_conditions(rule, new_conditions)
     except ValueError as error:
         return str(error)
-    # Tags are looked up when an analysis is served, not baked into the cached
-    # result, so changing them needs no invalidation of their own.
+    # The tags shown are looked up when an analysis is served, but fact tag
+    # sources and tag conditions read a rule's tags from the rule buckets:
+    # the invalidation below must stay after this.
     if form.get('tag_ids') is not None:
         _set_rule_tags([rule], form['tag_ids'])
     invalidate_for_rule_owner(rule.owner)
@@ -649,7 +651,7 @@ def _rule_form_context(user, form: dict, *, editing: bool, return_q: str = '', r
 
 def _conditions_context(form: dict, *, rule=None) -> dict:
     """The conditions block of add_rule.html (advanced options): the
-    conditions to show and the facts to pick from. Fact rules have none."""
+    conditions to show and the facts and tags to pick from. Fact rules have none."""
     conditions = form.get('conditions')
     if conditions is None:
         conditions = rule_condition_specs(rule) if isinstance(rule, ClassificationRule) else []
@@ -657,9 +659,14 @@ def _conditions_context(form: dict, *, rule=None) -> dict:
         'conditions_offered': not isinstance(rule, FactRule),
         'conditions_data': {
             'conditions': [
-                {'fact_id': spec.fact_id, 'polarity': spec.polarity, 'scope': spec.scope} for spec in conditions
+                {'fact_id': spec.fact_id, 'tag_id': spec.tag_id, 'polarity': spec.polarity, 'scope': spec.scope}
+                for spec in conditions
             ],
             'facts': [{'id': pk, 'name': name} for pk, name in Fact.objects.order_by('name').values_list('pk', 'name')],
+            'tags': [
+                {'id': pk, 'name': name}
+                for pk, name in RuleTag.objects.order_by(Lower('name')).values_list('pk', 'name')
+            ],
             'polarities': [{'value': v, 'label': label} for v, label in RuleCondition.POLARITY_CHOICES],
             'scopes': [{'value': v, 'label': label} for v, label in RuleCondition.SCOPE_CHOICES],
             'max': RuleCondition.MAX_PER_RULE,
@@ -814,7 +821,7 @@ def rules_view(request):
                 ruletag_id__in=sources[tag_id],
             ).values('classificationrule_id'))
     # Conditions for the "view" dialog's details (partials/rule_details.html).
-    rules = rules.prefetch_related('tags', 'conditions__fact')
+    rules = rules.prefetch_related('tags', 'conditions__fact', 'conditions__tag')
     selected_tags = selected_tags_for_picker(filter_tag_ids)
 
     filter_priority = request.GET.get('priority', '').strip()
@@ -1049,7 +1056,9 @@ def create_rules(user, *, status, match_type, source_text, description='', raw_p
         created = ClassificationRule.objects.bulk_create(to_create)
         if conditions:
             RuleCondition.objects.bulk_create([
-                RuleCondition(rule=rule, fact_id=spec.fact_id, polarity=spec.polarity, scope=spec.scope)
+                RuleCondition(
+                    rule=rule, fact_id=spec.fact_id, tag_id=spec.tag_id, polarity=spec.polarity, scope=spec.scope,
+                )
                 for rule in created for spec in conditions
             ])
     # bulk_create sends no signals, so auto tags are added here.
@@ -1452,7 +1461,9 @@ def test_rule_api(request):
         except ValueError as exc:
             return JsonResponse({'error': str(exc)}, status=400)
         if rule['conditions'] and result_payload.get('matched'):
-            holds, explanation = wholelog_condition_report(pasted, rule['conditions'], fact_buckets, preview_log_type)
+            holds, explanation = wholelog_condition_report(
+                pasted, rule['conditions'], fact_buckets, preview_log_type, rule['exclude_rule_id'],
+            )
             result_payload['condition_note'] = (
                 f'conditions hold: {explanation}' if holds else f'not applied: {explanation}'
             )
@@ -1467,7 +1478,7 @@ def test_rule_api(request):
     condition_check = None
     if rule['conditions']:
         condition_check = pasted_condition_check(
-            pasted, len(lines), rule['conditions'], fact_buckets, preview_log_type,
+            pasted, len(lines), rule['conditions'], fact_buckets, preview_log_type, rule['exclude_rule_id'],
         )
     try:
         response_payload = build_rule_test_results(
@@ -1582,8 +1593,9 @@ def test_rule_logs_api(request):
     log_type_by_upload = {}
     # A rule with conditions: checked against the facts of each log's cached
     # analysis (the viewer's rule set); logs without a usable one are unchecked.
-    fact_check = CachedFactCheck(rule['conditions'], resolve_user_rule_set_key(request.user)) \
-        if rule['conditions'] else None
+    fact_check = CachedFactCheck(
+        rule['conditions'], resolve_user_rule_set_key(request.user), rule['exclude_rule_id'],
+    ) if rule['conditions'] else None
 
     def corpus():
         for upload_pk, upload_id, content, log_type, content_hash in rows:

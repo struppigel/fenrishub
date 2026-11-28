@@ -1191,10 +1191,13 @@ def _load_rule_buckets(rule_set_key: str = SHARED_RULE_SET_KEY, log_type: str | 
 
 
 class _Condition(NamedTuple):
-    fact_id: int
+    """One condition of a rule: on a fact, or (tag_id set, fact_id None) on a
+    tag; `fact_name` is the fact's or the tag's name."""
+    fact_id: int | None
     fact_name: str
     require: bool
     scope: str
+    tag_id: int | None = None
 
 
 def _load_conditional_rules(buckets, rules, exclusions):
@@ -1204,20 +1207,26 @@ def _load_conditional_rules(buckets, rules, exclusions):
       main set, so they share its paint cache.
     - `__rule_conditions`: rule pk -> [_Condition].
     - `__conditions_need_layout`: some condition looks at a block or section.
+    - `__conditions_use_tags`: some condition names a tag.
     """
     buckets["__conditional"] = None
     buckets["__rule_conditions"] = {}
     buckets["__conditions_need_layout"] = False
+    buckets["__conditions_use_tags"] = False
     if not rules:
         return
     by_rule = {}
-    for condition in RuleCondition.objects.filter(rule__in=[rule.pk for rule in rules]).select_related('fact'):
+    conditions = RuleCondition.objects.filter(rule__in=[rule.pk for rule in rules]).select_related('fact', 'tag')
+    for condition in conditions:
+        name = condition.tag.name if condition.tag_id is not None else condition.fact.name
         by_rule.setdefault(condition.rule_id, []).append(_Condition(
-            condition.fact_id, condition.fact.name, condition.polarity == RuleCondition.POLARITY_REQUIRE,
-            condition.scope,
+            condition.fact_id, name, condition.polarity == RuleCondition.POLARITY_REQUIRE,
+            condition.scope, condition.tag_id,
         ))
         if condition.scope != RuleCondition.SCOPE_LOG:
             buckets["__conditions_need_layout"] = True
+        if condition.tag_id is not None:
+            buckets["__conditions_use_tags"] = True
     # A rule with a condition_key but no condition rows is inconsistent; it
     # must not apply unconditionally, so it is left out.
     rules = [rule for rule in rules if rule.pk in by_rule]
@@ -1245,7 +1254,10 @@ def _load_fact_sources(buckets, rule_set_key, log_type, exclusions):
       match through a path: a fact must not come from a weak path fallback.
     - `__fact_tag_sources`: classification rule pk -> [_TagSource], for the
       rules that carry a tag some fact counts.
+    - `__tag_finder`: where rule conditions find tags (TagFinder), or None
+      when no condition names a tag.
     """
+    buckets["__tag_finder"] = load_tag_finder() if buckets.get("__conditions_use_tags") else None
     fact_rules = list(_rule_set_queryset(FactRule, rule_set_key, log_type))
     fact_buckets = None
     if fact_rules:
@@ -1278,6 +1290,66 @@ def _load_fact_sources(buckets, rule_set_key, log_type, exclusions):
             for rule_id in sorted(rules_by_tag.get(tag_id, ())):
                 by_rule.setdefault(rule_id, []).append(source)
     buckets["__fact_tag_sources"] = by_rule
+
+
+class TagFinder(NamedTuple):
+    """Where rule conditions find tags in a log: where a rule carrying the tag
+    (or a tag implying it) decided a line or, as a whole-log alert rule,
+    fired, and where a built-in tag's warning fired. Tags found by their own
+    line matching (RuleTag.match_log_lines) or centralbox are left out: they
+    are read from a finished analysis, after the conditional rules ran.
+    Like the tags the log page shows, a rule deciding a line through a parsed
+    rule's file path fallback counts (unlike a fact tag source's default).
+
+    - `by_rule`: rule pk -> frozenset of the tag ids it makes found. Rules
+      with conditions are left out: they never find anything (no cycles).
+    - `by_code`: warning code -> frozenset of tag ids (built-in tags).
+    """
+    by_rule: dict
+    by_code: dict
+
+    def without_rule(self, rule_id):
+        """This finder with rule `rule_id` finding nothing: a rule previewed
+        with conditions becomes conditional when saved, and then finds none."""
+        if rule_id is None or rule_id not in self.by_rule:
+            return self
+        return TagFinder({key: tags for key, tags in self.by_rule.items() if key != rule_id}, self.by_code)
+
+    def record_line(self, facts, index, rule_ids):
+        """Record the tags of the rules `rule_ids` that decided line `index`."""
+        for rule_id in rule_ids:
+            for tag_id in self.by_rule.get(rule_id, ()):
+                facts.tags.add(tag_id, index)
+
+    def record_wholelog(self, facts, rule_ids=(), warnings=()):
+        """Record the tags of fired whole-log rules and of warnings, as tags
+        about the whole log."""
+        for rule_id in rule_ids:
+            for tag_id in self.by_rule.get(rule_id, ()):
+                facts.tags.add(tag_id)
+        for warning in warnings:
+            code = warning.get("code") if isinstance(warning, dict) else None
+            for tag_id in self.by_code.get(code, ()):
+                facts.tags.add(tag_id)
+
+
+def load_tag_finder() -> TagFinder:
+    """The TagFinder of the current rules and tags (a few queries)."""
+    from .models import RuleTag
+    from .tagging import tag_implications, with_implied
+
+    implications = tag_implications()
+    carried = {}
+    for rule_id, tag_id in ClassificationRule.tags.through.objects.filter(
+        classificationrule__condition_key="",
+    ).values_list("classificationrule_id", "ruletag_id"):
+        carried.setdefault(rule_id, set()).add(tag_id)
+    by_rule = {rule_id: frozenset(with_implied(tag_ids, implications)) for rule_id, tag_ids in carried.items()}
+    by_code = {
+        code: frozenset(with_implied({tag_id}, implications))
+        for tag_id, code in RuleTag.objects.exclude(builtin_code=None).values_list("pk", "builtin_code")
+    }
+    return TagFinder(by_rule, by_code)
 
 
 def _rule_path(rule) -> str:
@@ -2438,7 +2510,10 @@ def inspect_line_matches(
             conditions = active_buckets.get("__rule_conditions") or {}
             for item in serialized:
                 item["conditions"] = [
-                    {"fact": condition.fact_name, "require": condition.require, "scope": condition.scope}
+                    {
+                        "fact": condition.fact_name, "require": condition.require, "scope": condition.scope,
+                        "is_tag": condition.tag_id is not None,
+                    }
                     for condition in conditions.get(item["id"], ())
                 ]
                 item["conditions_checked"] = False
@@ -2617,6 +2692,8 @@ def analyze_log_text(
     fact_buckets = buckets.get("__facts")
     tag_sources = buckets.get("__fact_tag_sources") or {}
     conditional_buckets = buckets.get("__conditional")
+    # Tags are looked for only when some condition names one.
+    tag_finder = buckets.get("__tag_finder") if buckets.get("__conditions_use_tags") else None
     facts = FactIndex()
     inputs = log_inputs(raw_text, log_type, buckets)
     walked, structure = inputs.walked, inputs.structure
@@ -2624,7 +2701,7 @@ def analyze_log_text(
     # Lines a conditional rule matched: (index, features, main matches, conditional matches).
     pending = []
 
-    # Pass 1: every line with the rules without conditions; facts are found here.
+    # Pass 1: every line with the rules without conditions; facts and tags are found here.
     for item in walked:
         line = inputs.texts[item.index]
         features = inputs.features[item.index]
@@ -2635,12 +2712,16 @@ def analyze_log_text(
         analyzed_lines.append(entry)
         if tag_sources or fact_buckets is not None:
             _record_line_facts(facts, item.index, line, features, buckets, effective + shadowed, entry["rule_ids"])
+        if tag_finder is not None:
+            tag_finder.record_line(facts, item.index, entry["rule_ids"])
         if conditional_buckets is not None:
             conditional_matches = inputs.line_matches(item.index, line, conditional_buckets)
             if conditional_matches:
                 pending.append((item.index, features, flat, conditional_matches))
 
     fired_wholelog = _record_wholelog_facts(facts, raw_text, buckets)
+    if tag_finder is not None:
+        tag_finder.record_wholelog(facts, [rule.pk for rule in fired_wholelog], warnings)
 
     # The facts are complete now. Pass 2: the rules with conditions, only on
     # the lines they matched; they never add facts, so no condition can
@@ -2729,23 +2810,30 @@ def _record_wholelog_facts(facts, raw_text, buckets) -> list:
     return fired
 
 
-def find_facts(raw_text, buckets, log_type=None):
+def find_facts(raw_text, buckets, log_type=None, tag_finder=None):
     """`(FactIndex, analyzed lines)` of a text: the facts analyze_log_text
-    would find in it, without classifying anything (rule previews)."""
+    would find in it, without classifying anything (rule previews), and with
+    a `tag_finder` (TagFinder) the tags too. The previewed rule may name a tag
+    that no saved condition does, so the caller passes its own finder."""
     facts = FactIndex()
-    if not (buckets.get("__fact_tag_sources") or buckets.get("__facts") is not None):
+    if not (buckets.get("__fact_tag_sources") or buckets.get("__facts") is not None or tag_finder is not None):
         return facts, log_layout.analyzed_lines(raw_text)
-    inputs = log_inputs(raw_text or "", log_type, buckets)
+    raw_text = raw_text or ""
+    inputs = log_inputs(raw_text, log_type, buckets)
     walked = inputs.walked
     for item in walked:
         features = inputs.features[item.index]
         text = inputs.texts[item.index]
         flat = inputs.line_matches(item.index, text, buckets)
         effective, shadowed, _label, _priority = _split_by_priority(flat)
-        _record_line_facts(
-            facts, item.index, text, features, buckets, effective + shadowed, _deciding_rule_ids(effective),
-        )
-    _record_wholelog_facts(facts, raw_text or "", buckets)
+        deciding = _deciding_rule_ids(effective)
+        _record_line_facts(facts, item.index, text, features, buckets, effective + shadowed, deciding)
+        if tag_finder is not None:
+            tag_finder.record_line(facts, item.index, deciding)
+    fired = _record_wholelog_facts(facts, raw_text, buckets)
+    if tag_finder is not None:
+        warnings = _build_log_warnings(raw_text, detect_log_type(raw_text)) if tag_finder.by_code else ()
+        tag_finder.record_wholelog(facts, [rule.pk for rule in fired], warnings)
     return facts, walked
 
 
@@ -2813,19 +2901,24 @@ def condition_report(conditions, facts, index, structure, line_nos):
     why the first failing one fails, e.g. 'forbids "X" in its block (L3)'."""
     parts = []
     for condition in conditions:
-        evidence = _fact_evidence(facts, condition.fact_id, condition.scope, index, structure)
+        if condition.tag_id is not None:
+            evidence = _fact_evidence(facts.tags, condition.tag_id, condition.scope, index, structure)
+            what = f'tag "{condition.fact_name}"'
+        else:
+            evidence = _fact_evidence(facts, condition.fact_id, condition.scope, index, structure)
+            what = f'"{condition.fact_name}"'
         where = _SCOPE_WORDS.get(condition.scope, condition.scope)
         found = None
         if evidence is not None:
             found = "the whole log" if evidence == "log" else f"L{line_nos[evidence]}"
         if condition.require:
             if evidence is None:
-                return False, f'requires "{condition.fact_name}" {where} (not found)'
-            parts.append(f'requires "{condition.fact_name}" {where} ({found})')
+                return False, f'requires {what} {where} (not found)'
+            parts.append(f'requires {what} {where} ({found})')
         else:
             if evidence is not None:
-                return False, f'forbids "{condition.fact_name}" {where} ({found})'
-            parts.append(f'forbids "{condition.fact_name}" {where} (not found)')
+                return False, f'forbids {what} {where} ({found})'
+            parts.append(f'forbids {what} {where} (not found)')
     return True, "; ".join(parts)
 
 
@@ -2837,11 +2930,22 @@ def _conditions_hold(conditions, facts, index, structure, line_nos):
 
 def conditions_for_specs(specs) -> list:
     """The analyzer's conditions for fact_service.ConditionSpecs (a rule not
-    saved yet, e.g. in a preview), with the facts' names."""
-    from .models import Fact
+    saved yet, e.g. in a preview), with the facts' and tags' names."""
+    from .models import Fact, RuleTag
 
-    names = dict(Fact.objects.filter(pk__in=[spec.fact_id for spec in specs]).values_list('pk', 'name'))
+    fact_names = dict(Fact.objects.filter(
+        pk__in=[spec.fact_id for spec in specs if not spec.is_tag],
+    ).values_list('pk', 'name'))
+    tag_names = dict(RuleTag.objects.filter(
+        pk__in=[spec.tag_id for spec in specs if spec.is_tag],
+    ).values_list('pk', 'name'))
     return [
-        _Condition(spec.fact_id, names.get(spec.fact_id, '?'), spec.polarity == RuleCondition.POLARITY_REQUIRE, spec.scope)
+        _Condition(
+            spec.fact_id,
+            (tag_names.get(spec.tag_id) if spec.is_tag else fact_names.get(spec.fact_id)) or '?',
+            spec.polarity == RuleCondition.POLARITY_REQUIRE,
+            spec.scope,
+            spec.tag_id,
+        )
         for spec in specs
     ]

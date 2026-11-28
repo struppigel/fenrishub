@@ -866,6 +866,7 @@ def save_tag(user, tag, payload):
         return None, 'Matching centralbox family and malware type needs a regex.'
 
     line_key_before = _line_key(TagConditions.of(tag)) if tag is not None else None
+    renamed = tag is not None and tag.name != name
     if tag is None:
         tag = RuleTag(created_by=user)
     tag.name = name
@@ -881,6 +882,11 @@ def save_tag(user, tag, payload):
     tag.category_id = category_id
     tag.updated_by = user
     tag.save()
+    if renamed:
+        # Rule conditions on the tag explain themselves with its name, kept in the rule buckets.
+        from .fact_service import invalidate_if_tags_referenced
+
+        invalidate_if_tags_referenced({tag.pk})
     if speech_ids is not None:
         set_speech_links(tag, user, speech_ids)
     if snippet_ids is not None:

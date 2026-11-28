@@ -996,11 +996,18 @@ class FactTagSource(models.Model):
 
 class RuleCondition(models.Model):
     """A classification rule applies only where its conditions hold: each
-    requires or forbids a fact in the line's block, section or anywhere in
-    the log. All of a rule's conditions must hold.
+    requires or forbids a fact - or a tag - in the line's block, section or
+    anywhere in the log. All of a rule's conditions must hold.
 
-    Facts are found before any conditional rule is evaluated, and conditional
-    rules never find facts, so conditions cannot depend on each other.
+    A condition names exactly one of `fact` and `tag`. A tag is found where a
+    rule carrying it (or a tag implying it) decided a line, where such a
+    whole-log alert rule fired, and, for a built-in tag, where its warning
+    fired; tags found only by their own line matching or centralbox don't
+    count (see analyzer._load_fact_sources).
+
+    Facts and tags are found before any conditional rule is evaluated, and
+    conditional rules never find either, so conditions cannot depend on each
+    other.
     """
 
     POLARITY_REQUIRE = 'require'
@@ -1019,16 +1026,25 @@ class RuleCondition(models.Model):
     MAX_PER_RULE = 8
 
     rule = models.ForeignKey(ClassificationRule, on_delete=models.CASCADE, related_name='conditions')
-    fact = models.ForeignKey(Fact, on_delete=models.PROTECT, related_name='conditions')
+    fact = models.ForeignKey(Fact, on_delete=models.PROTECT, related_name='conditions', null=True, blank=True)
+    tag = models.ForeignKey('RuleTag', on_delete=models.PROTECT, related_name='conditions', null=True, blank=True)
     polarity = models.CharField(max_length=8, choices=POLARITY_CHOICES, default=POLARITY_REQUIRE)
     scope = models.CharField(max_length=8, choices=SCOPE_CHOICES, default=SCOPE_LOG)
 
     class Meta:
-        ordering = ['rule', 'fact']
+        ordering = ['rule', 'fact', 'tag']
         unique_together = ('rule', 'fact')
+        constraints = [
+            models.UniqueConstraint(fields=['rule', 'tag'], name='unique_rule_condition_tag'),
+            models.CheckConstraint(
+                check=(Q(fact__isnull=False, tag__isnull=True) | Q(fact__isnull=True, tag__isnull=False)),
+                name='rule_condition_fact_xor_tag',
+            ),
+        ]
 
     def __str__(self):
-        return f"rule {self.rule_id}: {self.polarity} fact {self.fact_id} in {self.scope}"
+        what = f"fact {self.fact_id}" if self.fact_id is not None else f"tag {self.tag_id}"
+        return f"rule {self.rule_id}: {self.polarity} {what} in {self.scope}"
 
 
 from .log_types import (  # noqa: E402 - re-exported, many modules import these from models

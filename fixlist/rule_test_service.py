@@ -22,6 +22,7 @@ from .analyzer import (
     find_substring_ranges,
     inspect_line_matches,
     line_features,
+    load_tag_finder,
     log_inputs,
     parse_rule_line,
     rule_frst_entry,
@@ -45,12 +46,21 @@ def _needs_layout(specs) -> bool:
     return any(spec.scope != RuleCondition.SCOPE_LOG for spec in specs)
 
 
-def pasted_condition_check(log_text, line_count, specs, buckets, log_type):
+def _preview_tag_finder(specs, exclude_rule_id=None):
+    """The TagFinder for previewing a rule with `specs` (None when no
+    condition names a tag). `exclude_rule_id`, the rule being edited, finds
+    no tags: saved with conditions, it no longer would."""
+    if not any(spec.is_tag for spec in specs):
+        return None
+    return load_tag_finder().without_rule(exclude_rule_id)
+
+
+def pasted_condition_check(log_text, line_count, specs, buckets, log_type, exclude_rule_id=None):
     """The `condition_check` of build_rule_test_results for pasted text: the
     text is one small log, its facts found as the analyzer would find them.
     Lines are checked by their position among the non-blank lines; when that
     count differs from the preview's `line_count`, nothing is checked."""
-    facts, walked = find_facts(log_text, buckets, log_type)
+    facts, walked = find_facts(log_text, buckets, log_type, _preview_tag_finder(specs, exclude_rule_id))
     if len(walked) != line_count:
         return lambda _index: None
     conditions = conditions_for_specs(specs)
@@ -59,9 +69,9 @@ def pasted_condition_check(log_text, line_count, specs, buckets, log_type):
     return lambda index: condition_report(conditions, facts, index, structure, line_nos)
 
 
-def wholelog_condition_report(log_text, specs, buckets, log_type=None):
+def wholelog_condition_report(log_text, specs, buckets, log_type=None, exclude_rule_id=None):
     """`(holds, explanation)` of a whole-log rule's conditions on a text."""
-    facts, walked = find_facts(log_text, buckets, log_type)
+    facts, walked = find_facts(log_text, buckets, log_type, _preview_tag_finder(specs, exclude_rule_id))
     return condition_report(conditions_for_specs(specs), facts, None, None, [item.line_no for item in walked])
 
 
@@ -75,13 +85,21 @@ class CachedFactCheck:
     after the last change to the facts the conditions name (their fact rules
     and tag sources included). Changes of which rules carry a tag have no
     timestamp, so they are not noticed. Other logs are 'unchecked'.
+
+    Tags are not saved with an analysis: a condition's tag is found from the
+    rules the analysis credits (their current tags) and its warnings. A line
+    a conditional rule decided credits that rule only, so a tag found there
+    by a rule it outranked is missed.
     """
 
-    def __init__(self, specs, rule_set_key):
+    def __init__(self, specs, rule_set_key, exclude_rule_id=None):
         self.conditions = conditions_for_specs(specs)
         self.needs_layout = _needs_layout(specs)
         self.rule_set_key = rule_set_key
-        fact_ids = [spec.fact_id for spec in specs]
+        self.tag_finder = _preview_tag_finder(specs, exclude_rule_id)
+        # Block and section conditions on a tag need the tags of each line.
+        self.tags_by_line = any(spec.is_tag and spec.scope != RuleCondition.SCOPE_LOG for spec in specs)
+        fact_ids = [spec.fact_id for spec in specs if not spec.is_tag]
         stamps = [
             Fact.objects.filter(pk__in=fact_ids).aggregate(last=Max('updated_at'))['last'],
             FactRule.objects.filter(fact_id__in=fact_ids).aggregate(last=Max('updated_at'))['last'],
@@ -94,10 +112,11 @@ class CachedFactCheck:
         """Read one log's cached facts, before the scan reaches its lines."""
         row = UploadedLogAnalysis.objects.filter(upload_id=upload_pk, rule_set_key=self.rule_set_key).values_list(
             'payload__facts', 'payload__format', 'payload__log_type', 'source_content_hash', 'updated_at',
+            *self._tag_fields(),
         ).first()
         if row is None:
             return
-        facts, payload_format, payload_type, source_hash, updated_at = row
+        facts, payload_format, payload_type, source_hash, updated_at = row[:5]
         if source_hash != content_hash or payload_format != ANALYSIS_PAYLOAD_FORMAT:
             return
         if payload_type is None:
@@ -108,11 +127,50 @@ class CachedFactCheck:
         if self.since is not None and updated_at < self.since:
             return
         walked = log_layout.analyzed_lines(content)
+        index = FactIndex.from_payload(facts if isinstance(facts, list) else [])
+        if self.tag_finder is not None and not self._add_tags(index, row[5:]):
+            return
         self.logs[upload_id] = (
-            FactIndex.from_payload(facts if isinstance(facts, list) else []),
+            index,
             log_layout.layout(content, log_type) if self.needs_layout else None,
             [item.line_no for item in walked],
         )
+
+    def _tag_fields(self):
+        """What `prepare` also reads of an analysis for tag conditions: the
+        small tag summary, or for block and section scope (which need each
+        line's rules) the lines, whole-log rules and warnings."""
+        if self.tag_finder is None:
+            return ()
+        if self.tags_by_line:
+            return ('payload__lines', 'payload__wholelog_rule_ids', 'payload__warnings')
+        return ('tag_summary',)
+
+    def _add_tags(self, index, values):
+        """Record in `index` the tags a cached analysis credits (`values`
+        read by `_tag_fields`). False when the analysis cannot tell (the log
+        stays unchecked)."""
+        if self.tags_by_line:
+            lines, wholelog_rule_ids, warnings = values
+            if not isinstance(lines, list):
+                return False
+            for line_index, line in enumerate(lines):
+                if isinstance(line, dict):
+                    self.tag_finder.record_line(index, line_index, line.get('rule_ids') or ())
+            self.tag_finder.record_wholelog(
+                index,
+                wholelog_rule_ids if isinstance(wholelog_rule_ids, list) else (),
+                warnings if isinstance(warnings, list) else (),
+            )
+            return True
+        [summary] = values
+        if not isinstance(summary, dict):
+            return False
+        # Anywhere in the log: the log's credited rules and warning codes are enough.
+        self.tag_finder.record_wholelog(
+            index, summary.get('rule_ids') or (), [{'code': code} for code in summary.get('codes') or ()],
+        )
+        return True
 
     def __call__(self, upload_id, index):
         state = self.logs.get(upload_id)

@@ -1548,7 +1548,7 @@ def _rule_list_row(rule):
         'whole_log': rule.whole_log,
         # "all" (every log type, including ones added later) or the log type names.
         'log_types': rule.log_scope_payload,
-        # Applies only where its conditions on facts hold (get_rule lists them).
+        # Applies only where its conditions on facts and tags hold (get_rule lists them).
         'conditional': bool(rule.condition_key),
         # "line" or "block": what the rule tests; a block rule's verdict goes
         # to every line of the block (a Spor item and its indented lines).
@@ -1561,7 +1561,9 @@ def _rule_list_row(rule):
 
 def _visible_rules():
     """Every rule: the rules page shows every helper's rules to anyone logged in."""
-    return ClassificationRule.objects.select_related('owner').prefetch_related('tags', 'conditions__fact')
+    return ClassificationRule.objects.select_related('owner').prefetch_related(
+        'tags', 'conditions__fact', 'conditions__tag',
+    )
 
 
 def _rules_for_log_type(rules, log_type):
@@ -1652,13 +1654,16 @@ def api_rule(request, rule_id):
 
 
 def _rule_conditions(rule):
-    """A rule's conditions on facts (prefetched): each requires or forbids a
-    fact in the line's block, section or anywhere in the log."""
-    return [
-        {'fact_id': condition.fact_id, 'fact': condition.fact.name, 'polarity': condition.polarity,
-         'scope': condition.scope}
-        for condition in rule.conditions.all()
-    ]
+    """A rule's conditions on facts and tags (prefetched): each requires or
+    forbids a fact or a tag in the line's block, section or anywhere in the log."""
+    result = []
+    for condition in rule.conditions.all():
+        if condition.tag_id is not None:
+            item = {'tag_id': condition.tag_id, 'tag': condition.tag.name}
+        else:
+            item = {'fact_id': condition.fact_id, 'fact': condition.fact.name}
+        result.append({**item, 'polarity': condition.polarity, 'scope': condition.scope})
+    return result
 
 
 def _rule_detail(rule):
@@ -1925,15 +1930,15 @@ RULE_MATCH_UNITS = (ClassificationRule.MATCH_UNIT_LINE, ClassificationRule.MATCH
 
 def _conditions_field(raw):
     """(specs, error) from a rule write body's `conditions`: a list of
-    {fact_id or fact (its name), polarity (require / forbid), scope (block /
-    section / log)}; [] or null for none."""
+    {fact_id or fact (its name) - or tag_id or tag (its name) - polarity
+    (require / forbid), scope (block / section / log)}; [] or null for none."""
     if raw is None:
         return [], None
     if not isinstance(raw, list) or any(not isinstance(item, dict) for item in raw):
-        return None, 'Field "conditions" must be a list of {fact_id or fact, polarity, scope}.'
+        return None, 'Field "conditions" must be a list of {fact_id or fact, or tag_id or tag, polarity, scope}.'
     specs, message = conditions_from_payload(raw)
     if message:
-        return None, f'Field "conditions": {message} list_facts shows the facts.'
+        return None, f'Field "conditions": {message} list_facts shows the facts, list_tags the tags.'
     return specs, None
 
 
@@ -2033,7 +2038,7 @@ def api_rule_create(request):
     by blank lines; apply_to_block: true is read as that too).
     log_types is "all" or a list of log type names; without it file path rules
     apply to every log type and other rules to FRST&Addition, FRST and Addition.
-    conditions ([{fact_id or fact, polarity, scope}]) make them conditional
+    conditions ([{fact_id or fact, or tag_id or tag, polarity, scope}]) make them conditional
     rules. Patterns duplicating one of the caller's rules (with the same
     conditions) are skipped; 409 when all are.
     """
@@ -2812,7 +2817,7 @@ def api_rule_match(request):
                     **_match_row(match),
                     'conditions': [
                         {
-                            'fact': condition['fact'],
+                            ('tag' if condition.get('is_tag') else 'fact'): condition['fact'],
                             'polarity': RuleCondition.POLARITY_REQUIRE if condition['require']
                             else RuleCondition.POLARITY_FORBID,
                             'scope': condition['scope'],

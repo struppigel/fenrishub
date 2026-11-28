@@ -1,5 +1,6 @@
 """Where a log's facts were found: the lines of each fact, and whether it is
-a fact about the whole log.
+a fact about the whole log. Beside them, the same for tags, which rule
+conditions can name too (`tags`, a FactIndex of tag ids).
 
 Filled while the analyzer scans a log (fact rules, tag sources, whole-log
 rules) and frozen before conditional rules read it. Lines are analyzed-line
@@ -9,11 +10,19 @@ are only added for display. Pure, no app imports.
 
 
 class FactIndex:
-    __slots__ = ('_lines', '_wholelog')
+    __slots__ = ('_lines', '_wholelog', '_tags')
 
     def __init__(self):
         self._lines = {}        # fact id -> [index, ...] in scan order, no repeats
         self._wholelog = set()  # fact ids found by whole-log rules
+        self._tags = None       # FactIndex of tag ids, made on first use
+
+    @property
+    def tags(self):
+        """Where tags were found, as a FactIndex of tag ids. Not in `payload`."""
+        if self._tags is None:
+            self._tags = FactIndex()
+        return self._tags
 
     @classmethod
     def from_payload(cls, items):

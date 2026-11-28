@@ -532,7 +532,8 @@ textarea has no name, so it is never submitted.
                 <div id="ruleConditionRows" class="rule-condition-rows" aria-labelledby="ruleConditionsLabel"></div>
                 <button type="button" id="ruleAddCondition">add condition</button>
                 <div class="rule-option-note" title="block: one entry, e.g. a Spor item with its indented lines or an Addition event; section: the part under a ===== banner">Applies only where all hold. <a href="{% url 'facts' %}">manage facts</a></div>
-                <div id="ruleConditionsNoFacts" class="rule-option-note" hidden>No facts yet: <a href="{% url 'fact_add' %}">create one</a> first.</div>
+                <div class="rule-option-note">A tag is found where a rule with it (or with a tag implying it) decided a line, and for a built-in tag where its warning fired; not by the tag's own log line or centralbox matching.</div>
+                <div id="ruleConditionsNoFacts" class="rule-option-note" hidden>No facts or tags yet: <a href="{% url 'fact_add' %}">create a fact</a> first.</div>
             </div>
             {% endif %}
         </div>
@@ -1184,14 +1185,22 @@ textarea has no name, so it is never submitted.
      * has none), gathered like the form submit does. */
     function currentConditions() {
         if (!conditionRows || RuleForm.isFactMode(RULE_FORM)) return [];
+        return conditionsOfRows();
+    }
+
+    /* The filled-in condition rows: {fact_id or tag_id, polarity, scope}. The
+     * subject select holds "f<id>" for a fact, "t<id>" for a tag. */
+    function conditionsOfRows() {
         return Array.from(conditionRows.querySelectorAll('.rule-condition-row')).map(function (row) {
-            const factValue = row.querySelector('.rule-condition-fact').value;
-            return {
-                fact_id: factValue === '' ? null : parseInt(factValue, 10),
+            const subject = row.querySelector('.rule-condition-fact').value;
+            if (!/^[ft]\d+$/.test(subject)) return null;
+            const condition = {
                 polarity: row.querySelector('.rule-condition-polarity').value,
                 scope: row.querySelector('.rule-condition-scope').value,
             };
-        }).filter(function (condition) { return condition.fact_id !== null; });
+            condition[subject[0] === 't' ? 'tag_id' : 'fact_id'] = parseInt(subject.slice(1), 10);
+            return condition;
+        }).filter(Boolean);
     }
 
     /* Stored logs whose conditions could not be checked: no analysis since the
@@ -1270,7 +1279,7 @@ textarea has no name, so it is never submitted.
             .map(function (box) { return box.value; });
     }
 
-    /* ── conditions on facts (advanced) ── */
+    /* ── conditions on facts and tags (advanced) ── */
 
     const CONDITIONS = JSON.parse(document.getElementById('ruleConditionsData').textContent);
     const conditionRows = document.getElementById('ruleConditionRows');
@@ -1285,7 +1294,10 @@ textarea has no name, so it is never submitted.
 
     function addConditionRow(condition) {
         if (!conditionRows) return;
-        condition = condition || { fact_id: null, polarity: 'require', scope: 'log' };
+        condition = condition || { fact_id: null, tag_id: null, polarity: 'require', scope: 'log' };
+        const isTag = condition.tag_id !== null && condition.tag_id !== undefined;
+        const chosen = isTag ? 't' + condition.tag_id
+            : (condition.fact_id !== null && condition.fact_id !== undefined ? 'f' + condition.fact_id : '');
         const row = document.createElement('div');
         row.className = 'rule-condition-row';
         const polarity = document.createElement('select');
@@ -1296,10 +1308,17 @@ textarea has no name, so it is never submitted.
         });
         const fact = document.createElement('select');
         fact.className = 'rule-condition-fact';
-        fact.setAttribute('aria-label', 'fact');
-        fact.appendChild(conditionOption('', 'choose a fact…', condition.fact_id === null));
-        CONDITIONS.facts.forEach(function (item) {
-            fact.appendChild(conditionOption(item.id, item.name, item.id === condition.fact_id));
+        fact.setAttribute('aria-label', 'fact or tag');
+        fact.appendChild(conditionOption('', 'choose a fact or tag…', chosen === ''));
+        [['facts', 'f'], ['tags', 't']].forEach(function (kind) {
+            if (!CONDITIONS[kind[0]].length) return;
+            const group = document.createElement('optgroup');
+            group.label = kind[0];
+            CONDITIONS[kind[0]].forEach(function (item) {
+                const value = kind[1] + item.id;
+                group.appendChild(conditionOption(value, (kind[1] === 't' ? 'tag ' : '') + item.name, value === chosen));
+            });
+            fact.appendChild(group);
         });
         const scope = document.createElement('select');
         scope.className = 'rule-condition-scope';
@@ -1327,8 +1346,9 @@ textarea has no name, so it is never submitted.
             });
         });
         const rows = conditionRows.querySelectorAll('.rule-condition-row').length;
-        document.getElementById('ruleAddCondition').disabled = !CONDITIONS.facts.length || rows >= CONDITIONS.max;
-        document.getElementById('ruleConditionsNoFacts').hidden = CONDITIONS.facts.length > 0;
+        const subjects = CONDITIONS.facts.length + CONDITIONS.tags.length;
+        document.getElementById('ruleAddCondition').disabled = !subjects || rows >= CONDITIONS.max;
+        document.getElementById('ruleConditionsNoFacts').hidden = subjects > 0;
         syncAdvancedPreviewNote();
     }
 
@@ -1348,15 +1368,7 @@ textarea has no name, so it is never submitted.
         /* A changed condition changes what the previews show. */
         conditionRows.addEventListener('change', scheduleRuleUpdate);
         document.getElementById('addRuleForm').addEventListener('submit', function () {
-            const conditions = Array.from(conditionRows.querySelectorAll('.rule-condition-row')).map(function (row) {
-                const factValue = row.querySelector('.rule-condition-fact').value;
-                return {
-                    fact_id: factValue === '' ? null : parseInt(factValue, 10),
-                    polarity: row.querySelector('.rule-condition-polarity').value,
-                    scope: row.querySelector('.rule-condition-scope').value,
-                };
-            }).filter(function (condition) { return condition.fact_id !== null; });
-            document.getElementById('ruleConditionsInput').value = JSON.stringify(conditions);
+            document.getElementById('ruleConditionsInput').value = JSON.stringify(conditionsOfRows());
         });
         syncConditionControls();
     }

@@ -244,12 +244,12 @@ class CentralboxAutoQueueAdmin(ReadOnlyAdminMixin, admin.ModelAdmin):
 
 
 class RuleConditionInline(admin.TabularInline):
-    """A rule's conditions on facts, read-only: they are edited in the rule
-    editor, which keeps ClassificationRule.condition_key in step with them."""
+    """A rule's conditions on facts and tags, read-only: they are edited in the
+    rule editor, which keeps ClassificationRule.condition_key in step with them."""
     model = RuleCondition
     extra = 0
     can_delete = False
-    fields = ('fact', 'polarity', 'scope')
+    fields = ('fact', 'tag', 'polarity', 'scope')
     readonly_fields = fields
 
     def has_add_permission(self, request, obj=None):
