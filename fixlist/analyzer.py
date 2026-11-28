@@ -1258,16 +1258,24 @@ def _load_fact_sources(buckets, rule_set_key, log_type, exclusions):
         'fact_id', 'tag_id', 'statuses', 'mode', 'include_filepath_fallback',
     ))
     if sources:
-        rules_by_tag = {}
+        from .tagging import implying_tags, tag_implications
+
+        # A source tag counts the rules carrying it or any tag implying it.
+        implying = implying_tags({source[1] for source in sources}, tag_implications())
+        rules_by_carried_tag = {}
         for rule_id, tag_id in ClassificationRule.tags.through.objects.filter(
-            ruletag_id__in={source[1] for source in sources},
+            ruletag_id__in=set().union(*implying.values()),
         ).values_list('classificationrule_id', 'ruletag_id'):
-            rules_by_tag.setdefault(tag_id, []).append(rule_id)
+            rules_by_carried_tag.setdefault(tag_id, set()).add(rule_id)
+        rules_by_tag = {
+            tag_id: set().union(*(rules_by_carried_tag.get(carried, ()) for carried in carriers))
+            for tag_id, carriers in implying.items()
+        }
         for fact_id, tag_id, statuses, mode, include_fallback in sources:
             source = _TagSource(
                 fact_id, frozenset(statuses or ()), mode == FactTagSource.MODE_DECIDED, include_fallback,
             )
-            for rule_id in rules_by_tag.get(tag_id, ()):
+            for rule_id in sorted(rules_by_tag.get(tag_id, ())):
                 by_rule.setdefault(rule_id, []).append(source)
     buckets["__fact_tag_sources"] = by_rule
 

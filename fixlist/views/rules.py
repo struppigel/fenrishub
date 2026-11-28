@@ -49,7 +49,9 @@ from ..fact_service import (
 from ..rule_sets import (
     SHARED_RULE_SET_KEY, invalidate_for_rule_owner, is_rule_restricted, resolve_user_rule_set_key,
 )
-from ..tagging import auto_tag_rules, parse_tag_ids, selected_tags_for_picker, serialize_tag
+from ..tagging import (
+    auto_tag_rules, implying_tags, parse_tag_ids, selected_tags_for_picker, serialize_tag, tag_implications,
+)
 from ..rule_test_service import (
     CachedFactCheck,
     build_rule_test_results,
@@ -803,9 +805,14 @@ def rules_view(request):
     # Rules must carry every picked tag. `tag` is the older single-tag param,
     # still used by bookmarks; it is folded into `tags`.
     filter_tag_ids = parse_tag_ids(request.GET.getlist('tags') + request.GET.getlist('tag'))
-    # One join per tag; each matches at most one row per rule, so no duplicates.
-    for tag_id in filter_tag_ids:
-        rules = rules.filter(tags=tag_id)
+    # A rule carries a tag through its own tags or one implying it (a family
+    # tag implying a malware type). A subquery per tag, so no duplicates.
+    if filter_tag_ids:
+        sources = implying_tags(filter_tag_ids, tag_implications())
+        for tag_id in filter_tag_ids:
+            rules = rules.filter(pk__in=ClassificationRule.tags.through.objects.filter(
+                ruletag_id__in=sources[tag_id],
+            ).values('classificationrule_id'))
     # Conditions for the "view" dialog's details (partials/rule_details.html).
     rules = rules.prefetch_related('tags', 'conditions__fact')
     selected_tags = selected_tags_for_picker(filter_tag_ids)

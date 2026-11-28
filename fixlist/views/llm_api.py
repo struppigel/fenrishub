@@ -85,6 +85,9 @@ from ..tagging import (
     TagConditions,
     apply_tag,
     attach_rule_tags,
+    implied_tag_ids_of,
+    implying_tags,
+    tag_implications,
     attach_tags_to_matches,
     describe_conditions,
     logs_with_tags,
@@ -1470,6 +1473,8 @@ def _tag_summary(tag):
         **{('tag_id' if key == 'id' else key): value for key, value in serialize_tag(tag).items()},
         'conditions': describe_conditions(conditions),
         'builtin_code': tag.builtin_code,
+        # The tags found wherever this one is (directly; they chain).
+        'implied_tag_ids': implied_tag_ids_of(tag),
         'rule_count': tag.rules.count(),
         'speech_count': tag.speeches.count(),
         'snippet_count': tag.snippets.count(),
@@ -1603,7 +1608,11 @@ def api_rules(request):
             rule_tag = RuleTag.objects.filter(name__iexact=tag).first()
         if rule_tag is None:
             return _error(f'Unknown tag: {tag}. list_tags shows the tags.')
-        rules = rules.filter(tags=rule_tag)
+        # Its own rules and those of the tags implying it, as on the rules page.
+        carriers = implying_tags([rule_tag.pk], tag_implications())[rule_tag.pk]
+        rules = rules.filter(pk__in=ClassificationRule.tags.through.objects.filter(
+            ruletag_id__in=carriers,
+        ).values('classificationrule_id'))
     owner = (request.GET.get('owner') or '').strip()
     if owner:
         rules = rules.filter(owner__username__iexact=owner)

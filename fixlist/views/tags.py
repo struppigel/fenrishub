@@ -33,6 +33,7 @@ from ..tagging import (
     conditions_error,
     conditions_from_payload,
     delete_tag,
+    implied_tag_ids_of,
     is_stored_centralbox_name,
     linkable_snippets,
     linkable_speeches,
@@ -42,6 +43,7 @@ from ..tagging import (
     preview_centralbox_names,
     preview_conditions,
     schedule_line_tag_refresh,
+    selected_tags_for_picker,
     serialize_tag,
     suggest_tags,
     suggested_tag_pattern,
@@ -56,10 +58,12 @@ from .utils import non_empty_params, redirect_with_return_q
 TAGS_PER_PAGE = 12
 
 # ?usage= on the tag list: {value: (label, filter on the list's count annotations)}.
+# A tag other tags imply is found through their rules, so it is neither unused
+# nor without rules.
 TAG_USAGE_FILTERS = {
-    'unused': ('unused', {'rule_count': 0, 'speech_count': 0, 'snippet_count': 0}),
+    'unused': ('unused', {'rule_count': 0, 'speech_count': 0, 'snippet_count': 0, 'implied_by_count': 0}),
     'no_speech': ('without speech', {'speech_count': 0}),
-    'no_rules': ('without rules', {'rule_count': 0}),
+    'no_rules': ('without rules', {'rule_count': 0, 'implied_by_count': 0}),
 }
 
 # ?sort= on the tag list: {value: (label, order_by with pk breaking ties)}.
@@ -138,7 +142,8 @@ def rule_tags_view(request):
         rule_count=Count('rules', distinct=True),
         speech_count=Count('speeches', distinct=True),
         snippet_count=Count('snippets', distinct=True),
-    ).select_related('updated_by', 'category')
+        implied_by_count=Count('implied_by', distinct=True),
+    ).select_related('updated_by', 'category').prefetch_related('implied_tags')
     if search_query:
         tags_qs = tags_qs.filter(
             Q(name__icontains=search_query)
@@ -306,6 +311,8 @@ def _tag_editor(request, tag, prefill=None):
         'others_snippets': snippets['others'],
         'tag': tag,
         'tag_json': serialize_tag(tag) if tag else None,
+        # Seeds the "also found with this tag" picker.
+        'implied_tags_json': selected_tags_for_picker(implied_tag_ids_of(tag)) if tag else [],
         # From the "centralbox names" page: what to fill in (nothing is saved).
         'prefill_json': prefill,
         'run_preview': bool(tag and not TagConditions.of(tag).is_empty),
@@ -380,7 +387,8 @@ def rule_tag_save_api(request):
 
     Body: {id?, name, description, match_pattern?, exclude_pattern?, match_scope?,
     match_statuses?, match_entry_types?, auto_apply?, add_rule_ids?,
-    remove_rule_ids?, remove_unmatched?, apply_to_existing?, speech_ids?, snippet_ids?}.
+    remove_rule_ids?, remove_unmatched?, apply_to_existing?, speech_ids?, snippet_ids?,
+    implied_tag_ids?}.
     `apply_to_existing` tags every existing rule that meets the conditions - the
     editor asks first when an auto-apply tag is saved. `speech_ids` and
     `snippet_ids` set which of the speeches and snippets the caller can link
@@ -421,7 +429,10 @@ def rule_tag_save_api(request):
     if payload.get('apply_to_existing'):
         add_ids = list(add_ids) + matching_rule_ids(conditions, owner=owner)
     added, removed = apply_tag(tag, add_ids, remove_ids, owner=owner)
-    return JsonResponse({'tag': serialize_tag(tag), 'added': added, 'removed': removed})
+    return JsonResponse({
+        'tag': {**serialize_tag(tag), 'implied_tag_ids': implied_tag_ids_of(tag)},
+        'added': added, 'removed': removed,
+    })
 
 
 @login_required

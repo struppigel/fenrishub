@@ -205,6 +205,11 @@
         <textarea id="tagDescription" placeholder="notes for analysts: what this is, reference links"></textarea>
     </div>
     <div class="form-group">
+        <label>also found with this tag</label>
+        <div class="tag-editor-note">Wherever this tag is found, these tags are found too - and the tags they imply in turn. E.g. a malware family tag implying its malware type.</div>
+        <div id="tagImpliedPicker"></div>
+    </div>
+    <div class="form-group">
         <label class="checkbox-label" for="tagAutoApply">
             <input type="checkbox" id="tagAutoApply">
             apply automatically to new rules that match
@@ -307,9 +312,11 @@
 {{ prefill_json|json_script:"tagPrefillData" }}
 {{ linkable_speeches_json|json_script:"ownSpeechesData" }}
 {{ linkable_snippets_json|json_script:"ownSnippetsData" }}
+{{ implied_tags_json|json_script:"impliedTagsData" }}
 {% endblock %}
 
 {% block extra_js %}
+<script src="{% static 'js/rule_tag_picker.js' %}"></script>
 <script>
 (function () {
     'use strict';
@@ -419,6 +426,14 @@
     const snippetLinks = setupLinkPicker({
         dataId: 'ownSnippetsData', chipsId: 'tagSnippetChips', searchId: 'tagSnippetSearch',
         resultsId: 'tagSnippetResults', noun: 'snippet', nounPlural: 'snippets',
+    });
+    // Existing tags only, never this one; new tags are made in a tag editor of their own.
+    const impliedPicker = createRuleTagPicker({
+        root: document.getElementById('tagImpliedPicker'),
+        urls: { list: "{% url 'rule_tags_api' %}" },
+        initialTags: JSON.parse(document.getElementById('impliedTagsData').textContent || '[]'),
+        excludeIds: tag ? [tag.id] : [],
+        placeholder: 'add a tag that follows this one...',
     });
     const autoApplyInput = document.getElementById('tagAutoApply');
     const descriptionInput = document.getElementById('tagDescription');
@@ -620,6 +635,7 @@
             category_id: Number(categoryInput.value),
             speech_ids: [...speechLinks.linkedIds],
             snippet_ids: [...snippetLinks.linkedIds],
+            implied_tag_ids: impliedPicker.getIds(),
         };
         if (tag) body.id = tag.id;
         return body;

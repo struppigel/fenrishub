@@ -16,7 +16,8 @@
 // does not render the picker never clears a rule's tags by omission. Filter
 // forms, which only read the tag ids, turn the marker off with
 // `presenceMarker: false`, and list bare tag names with
-// `showDescriptions: false`.
+// `showDescriptions: false`. `excludeIds` are never offered (the tag editor's
+// "implied tags" picker leaves out the tag being edited).
 
 (function () {
     'use strict';
@@ -72,6 +73,7 @@
         const showDescriptions = options.showDescriptions !== false;
         const descriptionInput = options.descriptionInput || null;
         const onChange = typeof options.onChange === 'function' ? options.onChange : () => {};
+        const excludedIds = new Set(options.excludeIds || []);
 
         let selected = (options.initialTags || []).map((tag) => ({ ...tag }));
         // Auto tags the analyst took off; never filled in again on this page.
@@ -236,7 +238,9 @@
             }
             const taken = selectedIds();
             const matches = tagCache
-                .filter((tag) => !taken.includes(tag.id) && tag.name.toLowerCase().includes(query))
+                .filter((tag) => (
+                    !taken.includes(tag.id) && !excludedIds.has(tag.id) && tag.name.toLowerCase().includes(query)
+                ))
                 .slice(0, 20);
             matches.forEach((tag) => {
                 const option = el('button', 'tag-picker-option');

@@ -12,7 +12,9 @@ from django.views.decorators.http import require_http_methods
 
 from ..log_types import ANALYZED_LOG_TYPES
 from ..models import FixlistStat, RuleTag, TagCategory, UploadedLogStat
-from ..tagging import centralbox_tags_by_sha, parse_tag_ids, selected_tags_for_picker, tag_ids_by_key
+from ..tagging import (
+    centralbox_tags_by_sha, parse_tag_ids, selected_tags_for_picker, tag_ids_by_key, tag_implications, with_implied,
+)
 
 
 UNASSIGNED_LABEL = 'Unassigned'
@@ -252,6 +254,10 @@ def _tag_stats(analyzed_qs, axis, granularity, tz, category_id, picked_ids, unit
     for index, shas in shas_by_row.items():
         for sha in shas:
             tag_ids_by_row[index].update(tags_by_sha.get(sha, ()))
+    # And every tag those imply.
+    implications = tag_implications()
+    if implications:
+        tag_ids_by_row = {index: with_implied(tag_ids, implications) for index, tag_ids in tag_ids_by_row.items()}
 
     # counts: {tag: {bucket: n}}, totals: {tag: n}. Logs are counted; units are
     # gathered in sets so each counts once per bucket and once in the range.

@@ -129,7 +129,7 @@
                         {% if tag.builtin_code %}- <span title="also found in a log when the analyzer raises this warning">built-in: <code>{{ tag.builtin_code }}</code></span>{% endif %}
                         - <a href="{% url 'rules' %}?filter=all&amp;tags={{ tag.pk }}">{{ tag.rule_count }} rule{{ tag.rule_count|pluralize }}</a>,
                         {{ tag.speech_count }} speech{{ tag.speech_count|pluralize:"es" }},
-                        {{ tag.snippet_count }} snippet{{ tag.snippet_count|pluralize }}
+                        {{ tag.snippet_count }} snippet{{ tag.snippet_count|pluralize }}{% if tag.implied_by_count %}, <span title="found wherever one of these tags is found, through their rules too">implied by {{ tag.implied_by_count }} tag{{ tag.implied_by_count|pluralize }}</span>{% endif %}
                         {% if tag.pending_count %}, <a href="{% url 'rule_tag_edit' tag.pk %}" class="tag-pending" title="rules that meet the conditions but do not carry the tag yet">{{ tag.pending_count }} pending</a>{% endif %}
                         {% if tag.unmatched_count %}, <a href="{% url 'rule_tag_edit' tag.pk %}" class="tag-pending" title="tagged rules that no longer meet the conditions">{{ tag.unmatched_count }} no longer matching</a>{% endif %}
                         {% if tag.auto_apply %}, applied automatically{% endif %}
@@ -145,12 +145,15 @@
                         <input type="hidden" name="action" value="delete">
                         <input type="hidden" name="pk" value="{{ tag.pk }}">
                         <input type="hidden" name="return_q" value="{{ current_query_string }}">
-                        <button type="submit" class="delete-btn" onclick="return confirm('Delete tag &quot;{{ tag.name|escapejs }}&quot;? It is removed from {{ tag.rule_count }} rule(s), {{ tag.speech_count }} speech(es) and {{ tag.snippet_count }} snippet(s).');">delete</button>
+                        <button type="submit" class="delete-btn" onclick="return confirm('Delete tag &quot;{{ tag.name|escapejs }}&quot;? It is removed from {{ tag.rule_count }} rule(s), {{ tag.speech_count }} speech(es) and {{ tag.snippet_count }} snippet(s).{% if tag.implied_by_count %} {{ tag.implied_by_count }} other tag(s) imply it: it is no longer found through them either.{% endif %}');">delete</button>
                     </form>
                     {% endif %}
                 </div>
             </div>
             {% if tag.description %}<div class="tag-row-description">{{ tag.description }}</div>{% endif %}
+            {% with implied=tag.implied_tags.all %}{% if implied %}
+            <div class="tag-row-implied" title="found wherever this tag is found">implies {% for other in implied %}<a href="{% url 'rule_tag_edit' other.pk %}" class="tag-chip{{ other|tag_category_class }}">{{ other.name }}</a>{% endfor %}</div>
+            {% endif %}{% endwith %}
         </div>
         {% endfor %}
         {% include "partials/pagination.html" %}

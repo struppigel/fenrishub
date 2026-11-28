@@ -553,6 +553,10 @@ function renderLineInspector(detailsPayload, entry) {
                     const known = typeof ruleTagsById !== 'undefined' ? ruleTagsById.get(tag.id) : null;
                     chip.title = (known && known.description) || tag.name;
                     item.appendChild(chip);
+                    // Implied by one of the rule's own tags (tag_implications).
+                    if (tag.implied_by) {
+                        item.appendChild(document.createTextNode(` (via ${tag.implied_by})`));
+                    }
                 });
                 matchesListEl.appendChild(item);
             });

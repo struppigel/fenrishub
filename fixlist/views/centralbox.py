@@ -28,7 +28,7 @@ from ..correlation_keys import line_path_keys
 from ..file_hashes import is_md5, is_sha256
 from ..log_types import LOG_TYPE_SPOR
 from ..models import HashVerdict, RuleTag, UploadedLog, UploadedLogFileHash
-from ..tagging import centralbox_tags_by_sha
+from ..tagging import centralbox_tags_by_sha, tag_implications, with_implied
 from ..validators import PayloadValidator
 
 logger = logging.getLogger(__name__)
@@ -45,6 +45,8 @@ def _tags_by_sha(shas):
     by_sha = centralbox_tags_by_sha(shas)
     if not by_sha:
         return {}
+    implications = tag_implications()
+    by_sha = {sha: with_implied(tag_ids, implications) for sha, tag_ids in by_sha.items()}
     names = dict(
         RuleTag.objects.filter(pk__in=set().union(*by_sha.values()), category__priority__gt=0)
         .values_list('pk', 'name')

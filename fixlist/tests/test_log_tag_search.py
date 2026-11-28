@@ -379,7 +379,8 @@ class FoundTagsByUploadTests(TagSearchSetupMixin, TestCase):
         for log in logs:
             self._cache(log, _payload(lines=[_line('x', [self.miner_rule.pk])], warnings=[{'code': 'low_memory'}]))
 
-        with self.assertNumQueries(4):
+        # The fifth query reads the tag implications (tagging.tag_implications).
+        with self.assertNumQueries(5):
             found_tags_by_upload([log.pk for log in logs], 'shared')
 
 

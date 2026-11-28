@@ -861,6 +861,12 @@ class RuleTag(models.Model):
     # tag, and its log page shows it next to the hash (tagging.centralbox_tag_hits).
     match_centralbox = models.BooleanField(default=False)
     builtin_code = models.CharField(max_length=64, null=True, blank=True, unique=True, default=None)
+    # Tags that follow this one: wherever this tag is found (on a line, a
+    # warning, a log, in a tag search, in stats, as a fact's tag source), these
+    # are found too, transitively (a family tag implying its malware type).
+    # Resolved when tags are read, never stored with rules or analyses - see
+    # tagging.tag_implications.
+    implied_tags = models.ManyToManyField('self', symmetrical=False, blank=True, related_name='implied_by')
     # Sets the badge colour. Deleting a category moves its tags to the default
     # one first (views.tags.tag_categories_view), so PROTECT never fires there.
     category = models.ForeignKey(

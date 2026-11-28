@@ -33,6 +33,11 @@ every stored analysis in the background (see refresh_line_tags).
 Built-in tags stand for the analyzer's hardcoded log warnings: besides being
 ordinary tags (on rules, with conditions, applied automatically), they are
 "found" in a log whenever their warning fires. They cannot be deleted.
+
+A tag can imply other tags (`implied_tags`, transitively): wherever it is found,
+however it is found, they are found too. Implications are applied when tags
+are read (attach_rule_tags, found_tags_by_upload, logs_with_tags, ...), never
+stored, so a changed link shows at once everywhere (see tag_implications).
 """
 
 import hashlib
@@ -484,10 +489,11 @@ def apply_tag(tag, add_ids, remove_ids, owner=None):
     if unwanted:
         through.objects.filter(ruletag_id=tag.pk, classificationrule_id__in=unwanted).delete()
     if wanted or unwanted:
-        # Rules of any owner changed membership; facts counting this tag changed.
+        # Rules of any owner changed membership; facts counting this tag, or
+        # a tag it implies (they count its rules too), changed.
         from .fact_service import invalidate_if_tags_referenced
 
-        invalidate_if_tags_referenced([tag.pk])
+        invalidate_if_tags_referenced({tag.pk} | tag_implications().get(tag.pk, frozenset()))
     return len(wanted), len(unwanted)
 
 
@@ -796,7 +802,8 @@ def save_tag(user, tag, payload):
     and the token API. Payload fields: name, description, match_pattern,
     exclude_pattern, match_scope, match_statuses, match_entry_types,
     match_log_lines, match_centralbox, auto_apply, category_id (null for the default category),
-    speech_ids, snippet_ids. Absent fields keep the tag's values. Applying the
+    speech_ids, snippet_ids, implied_tag_ids (the tags that follow this one, see
+    tag_implications). Absent fields keep the tag's values. Applying the
     tag to rules is left to the caller; when what the tag matches on log lines
     changes, the stored line matches are refreshed in the background.
     """
@@ -817,6 +824,19 @@ def save_tag(user, tag, payload):
         or any(isinstance(item, bool) or not isinstance(item, int) for item in snippet_ids)
     ):
         return None, 'Field "snippet_ids" must contain integers.'
+    implied_ids = payload.get('implied_tag_ids')
+    if implied_ids is not None:
+        if not isinstance(implied_ids, list) or any(
+            isinstance(item, bool) or not isinstance(item, int) for item in implied_ids
+        ):
+            return None, 'Field "implied_tag_ids" must contain integers.'
+        implied_ids = list(dict.fromkeys(implied_ids))
+        if tag is not None and tag.pk in implied_ids:
+            return None, 'A tag cannot imply itself.'
+        existing = set(RuleTag.objects.filter(pk__in=implied_ids).values_list('pk', flat=True))
+        missing = [pk for pk in implied_ids if pk not in existing]
+        if missing:
+            return None, f'Implied tags not found: {", ".join(str(pk) for pk in missing)}.'
     # Every tag has a category: null, or a new tag without one, means the default.
     if 'category_id' in payload:
         category_id = payload['category_id']
@@ -865,9 +885,33 @@ def save_tag(user, tag, payload):
         set_speech_links(tag, user, speech_ids)
     if snippet_ids is not None:
         set_snippet_links(tag, user, snippet_ids)
+    if implied_ids is not None:
+        set_implied_tags(tag, implied_ids)
     if _line_key(conditions) != line_key_before:
         schedule_line_tag_refresh([tag.pk])
     return tag, None
+
+
+def implied_tag_ids_of(tag):
+    """The ids of the tags `tag` implies directly, by name."""
+    return list(tag.implied_tags.order_by(Lower('name')).values_list('pk', flat=True))
+
+
+def set_implied_tags(tag, implied_ids):
+    """Make `tag` imply exactly `implied_ids` (existing tags, not itself).
+
+    The analyzer's fact tag sources count the rules of implying tags, so when
+    what the tag implies changes and a fact counts one of the tags it implied
+    or now implies, the rule buckets are dropped.
+    """
+    before = tag_implications().get(tag.pk, frozenset())
+    if set(implied_tag_ids_of(tag)) == set(implied_ids):
+        return
+    tag.implied_tags.set(implied_ids)
+    after = tag_implications().get(tag.pk, frozenset())
+    from .fact_service import invalidate_if_tags_referenced
+
+    invalidate_if_tags_referenced(before | after)
 
 
 def _line_key(conditions):
@@ -876,10 +920,19 @@ def _line_key(conditions):
 
 
 def delete_tag(tag):
-    """Delete a tag; if it matched log lines, its stored matches are dropped in the background."""
+    """Delete a tag; if it matched log lines, its stored matches are dropped in the background.
+
+    Facts counting a tag it implied counted its rules too, so their rule
+    buckets are dropped. (A fact counting the tag itself blocks the delete.)
+    """
     was_line_tag = TagConditions.of(tag).matches_lines
+    implied = tag_implications().get(tag.pk, frozenset())
     pk = tag.pk
     tag.delete()
+    if implied:
+        from .fact_service import invalidate_if_tags_referenced
+
+        invalidate_if_tags_referenced(implied)
     if was_line_tag:
         schedule_line_tag_refresh([pk])
 
@@ -899,6 +952,52 @@ def parse_tag_ids(values):
         if pk in existing and pk not in seen:
             seen.add(pk)
             result.append(pk)
+    return result
+
+
+# --- Implied tags -----------------------------------------------------------
+
+def tag_implications():
+    """``{tag_id: frozenset(tag_ids)}``: every tag each tag implies, transitively
+    and never itself; tags implying nothing are left out. One query.
+
+    Cycles are harmless: A implies B implies A just means both always come together.
+    """
+    direct = {}
+    for from_id, to_id in RuleTag.implied_tags.through.objects.values_list('from_ruletag_id', 'to_ruletag_id'):
+        direct.setdefault(from_id, set()).add(to_id)
+    closures = {}
+    for start in direct:
+        seen = set()
+        pending = list(direct[start])
+        while pending:
+            tag_id = pending.pop()
+            if tag_id in seen:
+                continue
+            seen.add(tag_id)
+            pending.extend(direct.get(tag_id, ()))
+        seen.discard(start)
+        if seen:
+            closures[start] = frozenset(seen)
+    return closures
+
+
+def with_implied(tag_ids, implications):
+    """`tag_ids` as a set, with every tag they imply."""
+    result = set(tag_ids)
+    for tag_id in list(result):
+        result.update(implications.get(tag_id, ()))
+    return result
+
+
+def implying_tags(tag_ids, implications):
+    """``{tag_id: {tag_id and every tag implying it}}``: what makes each of
+    `tag_ids` found - for searches, which start from the tag found."""
+    result = {tag_id: {tag_id} for tag_id in tag_ids}
+    for source, implied in implications.items():
+        for tag_id in implied:
+            if tag_id in result:
+                result[tag_id].add(source)
     return result
 
 
@@ -1242,7 +1341,8 @@ def attach_rule_tags(payload, line_hits=None):
     line-matching tags whose conditions it meets; each warning gets `tag_ids`
     from its alert rules' tags plus the built-in tag of its code; and the
     payload gets `rule_tags`: every tag found, with the number of lines it
-    covers. Done when the analysis is served rather than when it is computed,
+    covers. Every set includes the tags its tags imply (tag_implications).
+    Done when the analysis is served rather than when it is computed,
     so tagging a rule shows up at once without invalidating any cached
     analysis. `line_hits` (``{tag_id: [line index]}``) defaults to matching
     the current line tags now - one pass over this one log.
@@ -1262,6 +1362,8 @@ def attach_rule_tags(payload, line_hits=None):
         for rule_id, tag_id in links:
             tags_by_rule.setdefault(rule_id, []).append(tag_id)
 
+    implications = tag_implications()
+
     def tags_of(ids):
         return {tag_id for rule_id in ids or [] for tag_id in tags_by_rule.get(rule_id, [])}
 
@@ -1272,7 +1374,9 @@ def attach_rule_tags(payload, line_hits=None):
 
     line_counts = Counter()
     for index, line in enumerate(lines):
-        tag_ids = sorted(tags_of(line.get('rule_ids')) | line_tags_by_index.get(index, set()))
+        tag_ids = sorted(with_implied(
+            tags_of(line.get('rule_ids')) | line_tags_by_index.get(index, set()), implications,
+        ))
         line['tag_ids'] = tag_ids
         line_counts.update(tag_ids)
 
@@ -1285,10 +1389,11 @@ def attach_rule_tags(payload, line_hits=None):
         builtin = builtin_by_code.get(warning.get('code'))
         if builtin is not None:
             tag_ids.add(builtin)
+        tag_ids = with_implied(tag_ids, implications)
         warning['tag_ids'] = sorted(tag_ids)
         warning_tag_ids.update(tag_ids)
 
-    wholelog_tag_ids = tags_of(wholelog_rule_ids) | warning_tag_ids
+    wholelog_tag_ids = with_implied(tags_of(wholelog_rule_ids), implications) | warning_tag_ids
     found = set(line_counts) | wholelog_tag_ids
     tags = RuleTag.objects.filter(pk__in=found) if found else []
     payload['rule_tags'] = sorted(
@@ -1411,7 +1516,7 @@ def logs_with_tags(tag_ids, rule_set_key, candidates):
     attach_rule_tags finds one: a rule carrying it decided a line, raised an
     alert or matched the whole log, the tag's built-in warning fired, or one
     of the log's lines meets the tag's line conditions (stored with the
-    analysis, see fresh_line_tags).
+    analysis, see fresh_line_tags) - for the tag itself or any tag implying it.
 
     Reads cached analyses only, never analyzing a log, so the result follows
     the analyses as they were last computed. The viewer's rule set is read
@@ -1422,36 +1527,47 @@ def logs_with_tags(tag_ids, rule_set_key, candidates):
     if not tag_ids:
         return candidate_pks, 0
 
-    rules_by_tag = {tag_id: set() for tag_id in tag_ids}
+    # A searched tag is found through itself or any tag implying it (its sources).
+    sources = implying_tags(tag_ids, tag_implications())
+    source_ids = set().union(*sources.values())
+    rules_by_source = {}
     links = ClassificationRule.tags.through.objects.filter(
-        ruletag_id__in=tag_ids,
+        ruletag_id__in=source_ids,
     ).values_list('ruletag_id', 'classificationrule_id')
-    for tag_id, rule_id in links:
-        rules_by_tag[tag_id].add(rule_id)
-    builtin_codes = dict(
-        RuleTag.objects.filter(pk__in=tag_ids, builtin_code__isnull=False)
+    for source_id, rule_id in links:
+        rules_by_source.setdefault(source_id, set()).add(rule_id)
+    rules_by_tag = {
+        tag_id: set().union(*(rules_by_source.get(source_id, ()) for source_id in sources[tag_id]))
+        for tag_id in tag_ids
+    }
+    source_codes = dict(
+        RuleTag.objects.filter(pk__in=source_ids, builtin_code__isnull=False)
         .values_list('pk', 'builtin_code')
     )
+    builtin_codes = {
+        tag_id: {source_codes[source_id] for source_id in sources[tag_id] if source_id in source_codes}
+        for tag_id in tag_ids
+    }
     current = current_line_tags()
-    centralbox_tags = set(
-        RuleTag.objects.filter(pk__in=tag_ids, match_centralbox=True)
+    centralbox_sources = set(
+        RuleTag.objects.filter(pk__in=source_ids, match_centralbox=True)
         .exclude(match_pattern='').values_list('pk', flat=True)
     )
-    # A tag on no rule, without a warning of its own, not matching lines and
-    # not matching centralbox results is in no log.
+    # A tag none of whose sources is on a rule, has a warning of its own,
+    # matches lines or matches centralbox results is in no log.
     if any(
-        not rules_by_tag[tag_id] and tag_id not in builtin_codes and tag_id not in current
-        and tag_id not in centralbox_tags
+        not rules_by_tag[tag_id] and not builtin_codes[tag_id]
+        and not (sources[tag_id] & (set(current) | centralbox_sources))
         for tag_id in tag_ids
     ):
         return [], 0
-    searched_line_tags = {tag_id for tag_id in tag_ids if tag_id in current}
+    searched_line_tags = source_ids & set(current)
 
     def has_all_tags(rule_ids, codes, line_hits):
         return all(
             rules_by_tag[tag_id] & rule_ids
-            or builtin_codes.get(tag_id) in codes
-            or bool(line_hits.get(tag_id))
+            or builtin_codes[tag_id] & codes
+            or any(line_hits.get(source_id) for source_id in sources[tag_id])
             for tag_id in tag_ids
         )
 
@@ -1471,12 +1587,12 @@ def logs_with_tags(tag_ids, rule_set_key, candidates):
 
     # Scanner logs and Fixlogs carry tags only through their hashes' centralbox
     # family / malware type (they have no analysis).
-    if centralbox_tags and set(tag_ids) <= centralbox_tags:
+    if all(sources[tag_id] & centralbox_sources for tag_id in tag_ids):
         from .file_hashes import HASH_LOG_TYPES
 
         hash_logs = candidates.filter(log_type__in=HASH_LOG_TYPES).values('pk')
         for upload_pk, hits in centralbox_tag_hits(hash_logs).items():
-            if all(tag_id in hits for tag_id in tag_ids):
+            if all(sources[tag_id] & hits.keys() for tag_id in tag_ids):
                 matched.add(upload_pk)
 
     # Logs of a type the analyzer skips never have an analysis and hold no
@@ -1554,6 +1670,10 @@ def found_tags_by_upload(upload_pks, rule_set_key):
         tag_ids_by_upload.setdefault(upload_pk, set()).update(hits)
     if not tag_ids_by_upload:
         return found
+    implications = tag_implications()
+    tag_ids_by_upload = {
+        upload_pk: with_implied(tag_ids, implications) for upload_pk, tag_ids in tag_ids_by_upload.items()
+    }
     all_tag_ids = set().union(*tag_ids_by_upload.values())
     tags = {
         tag.pk: {
@@ -1826,12 +1946,12 @@ def selected_tags_for_picker(tag_ids):
 
 def first_tagged_line(payload, tag_ids):
     """The text of the first line carrying one of `tag_ids` - through its deciding
-    rules or by meeting a tag's line conditions - or None."""
+    rules or by meeting a tag's line conditions, its own or an implying tag's - or None."""
+    wanted = set().union(set(tag_ids), *implying_tags(tag_ids, tag_implications()).values())
     rule_ids = set(
-        ClassificationRule.tags.through.objects.filter(ruletag_id__in=tag_ids)
+        ClassificationRule.tags.through.objects.filter(ruletag_id__in=wanted)
         .values_list('classificationrule_id', flat=True)
     )
-    wanted = set(tag_ids)
     line_tags = {tag_id: conditions for tag_id, conditions in current_line_tags().items() if tag_id in wanted}
     hit_indexes = {index for indexes in LineTagMatcher(line_tags).hits(payload).values() for index in indexes}
     for index, line in enumerate(payload.get('lines') or []):
@@ -1845,6 +1965,8 @@ def attach_tags_to_matches(*match_lists):
 
     For the analyzer's line inspector, which lists effective and shadowed
     matches: a tagged rule that was shadowed explains why a line lacks a tag.
+    The tags a rule's tags imply follow its own, each with `implied_by`: the
+    name of one of the rule's tags implying it.
     """
     matches = [match for matches in match_lists for match in matches or []]
     rule_ids = {match.get('id') for match in matches if match.get('id') is not None}
@@ -1859,5 +1981,31 @@ def attach_tags_to_matches(*match_lists):
             tags_by_rule.setdefault(link.classificationrule_id, []).append(
                 {'id': link.ruletag_id, 'name': link.ruletag.name, 'category_id': link.ruletag.category_id}
             )
+    implications = tag_implications() if tags_by_rule else {}
+    if implications:
+        implied_by_rule = {}
+        for rule_id, own in tags_by_rule.items():
+            own_ids = {tag['id'] for tag in own}
+            implied = {}
+            for tag in own:
+                for implied_id in implications.get(tag['id'], ()):
+                    if implied_id not in own_ids:
+                        implied.setdefault(implied_id, tag['name'])
+            if implied:
+                implied_by_rule[rule_id] = implied
+        implied_tags = RuleTag.objects.in_bulk(
+            set().union(*(implied.keys() for implied in implied_by_rule.values()))
+        ) if implied_by_rule else {}
+        for rule_id, implied in implied_by_rule.items():
+            tags_by_rule[rule_id].extend(sorted(
+                (
+                    {
+                        'id': tag_id, 'name': implied_tags[tag_id].name,
+                        'category_id': implied_tags[tag_id].category_id, 'implied_by': source_name,
+                    }
+                    for tag_id, source_name in implied.items() if tag_id in implied_tags
+                ),
+                key=lambda tag: tag['name'].lower(),
+            ))
     for match in matches:
         match['tags'] = tags_by_rule.get(match.get('id'), [])
