@@ -28,7 +28,10 @@ from ..models import (
 )
 from .collector import MAX_ENTRIES_PER_LINE, LineEntries, match_strength
 from .defender import iter_addition_defender_detections
-from .entries import INFO_MATCHES, MATCH_DETAIL, MATCH_NAMED_BY, MATCH_SUMMARY, correlation_status, summary_note
+from .entries import (
+    INFO_MATCHES, MATCH_CERTIFICATE, MATCH_DETAIL, MATCH_NAMED_BY, MATCH_SUMMARY, correlation_status, summary_note,
+)
+from .folders import is_broad_folder
 from .related import _RelatedIndex, _add_inside, _add_related
 from .scope import SCOPE_CASE, SCOPE_USER, _system_verdicts, related_upload_ids
 from .sources import (
@@ -42,7 +45,7 @@ logger = logging.getLogger(__name__)
 
 
 # Part of every cache signature: bump it when what is computed changes.
-CORRELATION_VERSION = 22
+CORRELATION_VERSION = 24
 
 
 def _fresh_payload(uploaded_log):
@@ -268,7 +271,9 @@ def _compute(uploaded_log, upload_ids, payload):
             own_files.append(key)
             parent, previous = ntpath.dirname(key), key
             while detections and parent and parent != previous and len(collector) < MAX_ENTRIES_PER_LINE:
-                for entry in detections.get(parent, ()):
+                # A drive root, Windows, a user profile, ... speaks for nothing
+                # inside it (a Defender event's path list cut at "C:\").
+                for entry in () if is_broad_folder(parent) else detections.get(parent, ()):
                     collector.add(entry, match, in_folder=True)
                 parent, previous = ntpath.dirname(parent), parent
         for key in own_files:
@@ -312,6 +317,9 @@ def _add_spor_links(collector, own_files, spor_facts, merged=None):
         no = entry.get('line_no')
         for partner in facts.partners.get(no, ()):
             collector.add(current(partner), MATCH_SUMMARY)
+        # The root certificate the file's signature comes from (its FILES line's thumbprint).
+        for root in facts.certs.get(no, ()):
+            collector.add(current(root), MATCH_CERTIFICATE)
         for key in facts.names.get(no, ()):
             for named in facts.index.get(key, ()):
                 if not named.get('folder'):

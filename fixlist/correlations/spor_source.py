@@ -687,6 +687,47 @@ def _loaded_links(loaded_files, index, by_line):
     return loads, loaded_in, subs
 
 
+# "=> thumbprint <SHA-1>; valid ..." of a root certificate line (DEFENDER's
+# "Root certificates added", Spor 0.9.0, and its SUMMARY line).
+_ROOT_THUMBPRINT_RE = re.compile(r'(?:^|; )thumbprint ([0-9A-Fa-f]{40})(?=;|$)')
+CUSTOM_ROOT_FLAG = '!custom-root'
+
+
+def _cert_links(upload_id, lines, known, index):
+    """{line no: [entry]}: a root certificate line and the FILES lines of the
+    files signed with a certificate of the same thumbprint, each the other's
+    ('certificate'): malware signed with the fake root it installed. Only
+    thumbprints a root certificate line names: hundreds of files share
+    Microsoft's."""
+    roots = {}
+    for no, title, item in spor_log.iter_section_items(lines, known, skip=frozenset({spor_log.SECTION_LEGEND})):
+        if CUSTOM_ROOT_FLAG not in item.flags:
+            continue
+        m = _ROOT_THUMBPRINT_RE.search(item.rest)
+        if not m:
+            continue
+        text, extra = spor_log.as_written(lines, no)
+        entry = _plain_mention(
+            upload_id, LOG_TYPE_SPOR, no, text, 'item', item.item[:120], section=title, time=item.time,
+            tags=item.tags, extra=extra, severity=evidence_severity(item.flags, item.status),
+        )
+        entry['flags'] = item.flags[:10]
+        roots.setdefault(m.group(1).lower(), []).append(entry)
+    links = {}
+    if not roots:
+        return links
+    seen = set()
+    for entries in index.values():
+        for entry in entries:
+            if entry.get('kind') != 'file_info' or entry.get('folder') or id(entry) in seen:
+                continue
+            seen.add(id(entry))
+            for root in roots.get((entry.get('thumbprint') or '').lower(), ()):
+                links.setdefault(entry['line_no'], []).append(root)
+                links.setdefault(root['line_no'], []).append(entry)
+    return links
+
+
 @dataclass
 class SporFacts:
     """What one Spor log says, read once: `index` {key: [entry]} (every line
@@ -695,8 +736,10 @@ class SporFacts:
     each the other's), `names` {line no: [keys]} (files a line names in its
     details), `named_in` {key: [entry]} (the lines naming a file), `loads`
     {line no: [keys]} (the files a PREFETCH line's program loaded), `loaded_in`
-    {key: [(entry, sub-line nos)]} (the program lines that loaded a file) and
-    `loaded_subs` {line no: {sub-line nos}} (a PREFETCH line's "loaded:" lines)."""
+    {key: [(entry, sub-line nos)]} (the program lines that loaded a file),
+    `loaded_subs` {line no: {sub-line nos}} (a PREFETCH line's "loaded:" lines)
+    and `certs` {line no: [entry]} (a root certificate line and the FILES lines
+    of the files signed with it, each the other's: _cert_links)."""
     upload_id: str
     index: dict
     by_line: dict
@@ -706,6 +749,7 @@ class SporFacts:
     loads: dict = field(default_factory=dict)
     loaded_in: dict = field(default_factory=dict)
     loaded_subs: dict = field(default_factory=dict)
+    certs: dict = field(default_factory=dict)
 
 
 def build(upload_id, lines, known=None):
@@ -728,8 +772,9 @@ def build(upload_id, lines, known=None):
     names, named_in = _detail_names(lines, known, index, by_line)
     _usb_sub_names(usb_files, index, by_line, names, named_in)
     loads, loaded_in, loaded_subs = _loaded_links(loaded_files, index, by_line)
+    certs = _cert_links(upload_id, lines, known, index)
     partners = {}
     for summary, detail in pairs:
         partners.setdefault(summary['line_no'], []).append(detail)
         partners.setdefault(detail['line_no'], []).append(summary)
-    return SporFacts(upload_id, index, by_line, partners, names, named_in, loads, loaded_in, loaded_subs)
+    return SporFacts(upload_id, index, by_line, partners, names, named_in, loads, loaded_in, loaded_subs, certs)

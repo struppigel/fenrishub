@@ -549,6 +549,46 @@ class CorrelationTests(TestCase):
         self.assertEqual(body['notes'][INVOICE_LINE], '!double-extension · Spor')
 
 
+# A Defender event whose path list Windows cut off: its last "file:" is a bare
+# drive root, which names no file.
+CUT_MSI = 'C:\\Users\\Bob\\AppData\\Local\\Temp\\x1\\a.msi'
+CUT_EVENT = [
+    '2026-11-14 07:23:00 [1117] Defender action taken: Trojan:Win32/Malgent!MSR => action Quarantine;'
+    ' process C:\\Users\\Bob\\Desktop\\Spor.exe',
+    f'    file: {CUT_MSI}',
+    '    file: C:\\',
+]
+_AT = LINES.index('(line: time [event] what <==== flags)') + 1
+CUT_LINES = LINES[:_AT] + CUT_EVENT + LINES[_AT:]
+OK_LINE = 'HKLM\\...\\Run: [ok] => C:\\Program Files\\Ok\\ok.exe [100 2026-01-01] (Ok Inc.)'
+
+
+class CutDefenderPathTests(TestCase):
+    def test_a_drive_root_or_folder_is_no_detected_file(self):
+        self.assertEqual(spor_log.defender_paths('C:\\; C:\\Users\\; C:\\x\\a.msi; action Quarantine'),
+                         ['C:\\x\\a.msi'])
+        paths = [path for _no, _threat, _action, path in spor_log.iter_defender_detections(CUT_LINES)]
+        self.assertIn(CUT_MSI, paths)
+        self.assertNotIn('C:\\', paths)
+
+    def test_a_cut_path_list_does_not_flag_every_file_on_the_drive(self):
+        user = make_user()
+        self.client.force_login(user)
+        case = InfectionCase.objects.create(owner=user, username='bob', auto_assign_new_items=False)
+        frst = make_uploaded_log('frst-cut', log_type='FRST', forum_username='nobody',
+                                 content='\n'.join(['Scan result of Farbar Recovery Scan Tool (FRST)', OK_LINE]))
+        cache_analysis(frst, [OK_LINE])
+        spor = make_uploaded_log('spor-cut', log_type='Spor', content='\n'.join(CUT_LINES), forum_username='nobody')
+        UploadedLogFileHash.rebuild_for(spor)
+        for upload in (frst, spor):
+            InfectionCaseLog.objects.create(case=case, uploaded_log=upload)
+        with mock.patch.object(centralbox, '_http_get'), mock.patch.object(centralbox, '_request'):
+            body = self.client.get(reverse('case_correlations_api'), {'upload_id': 'frst-cut'}).json()
+        entries = body['correlations'].get(OK_LINE, [])
+        self.assertEqual([entry for entry in entries if entry['kind'] == 'detection'], [])
+        self.assertNotEqual(body['statuses'].get(OK_LINE, ''), 'B')
+
+
 class AutoCandidateTests(TestCase):
     def test_spor_rows_count_with_defender_malware_names_only(self):
         spor = make_uploaded_log('spor-auto', log_type='Spor', content=SPOR)

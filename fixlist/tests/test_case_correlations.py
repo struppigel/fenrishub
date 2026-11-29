@@ -196,6 +196,15 @@ class CaseCorrelationTests(TestCase):
         self.assertEqual(body['statuses'][RUN_LINE], 'P')
         self.assertEqual(body['notes'][RUN_LINE], 'PUP.Optional.Legacy · in detected folder · AdwCleaner')
 
+    def test_a_detected_broad_folder_covers_nothing_inside_it(self):
+        # A scanner detecting all of Roaming says nothing about one program in it.
+        self.add_log('adw-broad', 'AdwCleaner', '\n'.join([
+            '# Mode: Scan',
+            '***** [ Folders ] *****',
+            'PUP.Optional.Legacy             C:\\Users\\Bob\\AppData\\Roaming',
+        ]))
+        self.assertNotIn(RUN_LINE, self.get())
+
     def test_needs_a_login(self):
         self.client.logout()
         response = self.client.get(reverse('case_correlations_api'), {'upload_id': 'frst-log'})

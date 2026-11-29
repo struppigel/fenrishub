@@ -866,6 +866,10 @@ def _defender_path(entry, volumes=None):
     entry = _DEFENDER_FILE_PREFIX_RE.sub('', entry.strip(), count=1)
     path = entry.split('|', 1)[0].split('->', 1)[0].strip().strip('"')
     path = device_path(path, volumes)
+    # Defender names files: a drive root or a path ending in "\" is where
+    # Windows cut the event's path list ("...; file: C:\"), no file.
+    if path.endswith('\\') or re.fullmatch(r'[A-Za-z]:', path):
+        return ''
     return path if is_path(path) else ''
 
 

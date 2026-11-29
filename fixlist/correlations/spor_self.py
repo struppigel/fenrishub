@@ -21,7 +21,10 @@ strongest match). Kinds of links (`match` of an entry, entries.MATCH_NOTES):
   copy with the same SHA256, a file of the same uncommon name;
 - 'loads' / 'loaded_by': a program's PREFETCH line and the lines of the files
   its "loaded:" sub-lines name, and the other way round (a dropper and the
-  Node.js it unpacked, an injected charmap.exe and its malware's library).
+  Node.js it unpacked, an injected charmap.exe and its malware's library);
+- 'certificate': a root certificate line and the FILES lines of the files
+  signed with a certificate of its thumbprint, both ways (a miner signed with
+  the fake "Microsoft Windows" root it installed).
 A program a prefetch entry knows by name only ("CHARMAP.EXE") links its
 PREFETCH and TIMELINE lines as 'name' (spor_source.pfname_key; no status:
 the name alone does not make two programs one file).
@@ -45,7 +48,7 @@ from ..correlation_keys import MATCH_HOST, is_host_of_line, is_host_program, is_
 from ..status_types import dominant_status
 from .collector import MAX_INSIDE_ENTRIES, MAX_RELATED_PER_LINE, LineEntries
 from .entries import (
-    FLAGGED_STATUSES, MATCH_DETAIL, MATCH_INSIDE, MATCH_LOADED_BY, MATCH_LOADS, MATCH_NAME, MATCH_NAMED_BY,
+    FLAGGED_STATUSES, MATCH_CERTIFICATE, MATCH_DETAIL, MATCH_INSIDE, MATCH_LOADED_BY, MATCH_LOADS, MATCH_NAME, MATCH_NAMED_BY,
     MATCH_NAMED_LIKE, MATCH_SAME_HASH, MATCH_SIBLING, MATCH_SUMMARY, _VERDICT_STATUS, finding_status,
 )
 from .folders import is_broad_folder
@@ -287,6 +290,9 @@ def compute(upload_id, content):
     for no, partners in facts.partners.items():
         for partner in partners:
             at(no).add(partner, MATCH_SUMMARY)
+    for no, signed in facts.certs.items():
+        for entry in signed:
+            at(no).add(entry, MATCH_CERTIFICATE, other_path=entry.get('path') or '')
     flagged = _flagged_keys(index)
     injected = _injected_keys(index)
     # The same file / entry elsewhere in the log.
@@ -308,8 +314,9 @@ def compute(upload_id, content):
             if is_path_key(key) and not _is_host(key, flagged, injected) and not _is_folder_key(index, key, no):
                 _add_related(at(no), related, key, flagged)
 
+    # The root certificate lines are in facts.certs only (no key of their own).
     notable_lines = {
-        entry['line_no'] for entries in index.values() for entry in entries
+        entry['line_no'] for entries in (*index.values(), *facts.certs.values()) for entry in entries
         if entry.get('line_no') and not entry.get('folder') and notable(entry)
     }
     return SelfLinks(links, notable_lines)

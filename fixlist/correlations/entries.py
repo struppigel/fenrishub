@@ -241,6 +241,9 @@ MATCH_NAMED_LIKE = 'named_like'
 # an injected charmap.exe and its malware's Python library.
 MATCH_LOADS = 'loads'
 MATCH_LOADED_BY = 'loaded_by'
+# A Spor root certificate line and the FILES lines of the files signed with a
+# certificate of the same thumbprint, both ways (spor_source._cert_links).
+MATCH_CERTIFICATE = 'certificate'
 # The role of the mention that sums up what is said about a folder line's files.
 ROLE_FILES_INSIDE = 'files inside'
 # The statuses an entry found through a match may give its line (all for a
@@ -252,7 +255,7 @@ ROLE_FILES_INSIDE = 'files inside'
 _MATCH_STATUSES = {
     MATCH_HOST: frozenset(), MATCH_SIBLING: frozenset(), MATCH_NAME: frozenset(), MATCH_TIMING: frozenset(),
     MATCH_DETAIL: frozenset(), MATCH_NAMED_BY: frozenset(), MATCH_NAMED_LIKE: frozenset(),
-    MATCH_LOADS: frozenset(), MATCH_LOADED_BY: frozenset(),
+    MATCH_LOADS: frozenset(), MATCH_LOADED_BY: frozenset(), MATCH_CERTIFICATE: frozenset(),
     MATCH_INSIDE: MALWARE_STATUSES,
 }
 INFO_MATCHES = frozenset(match for match, statuses in _MATCH_STATUSES.items() if not statuses)
@@ -324,6 +327,7 @@ MATCH_NOTES = {
     MATCH_NAMED_LIKE: 'named like its folder',
     MATCH_LOADS: 'file this program loaded',
     MATCH_LOADED_BY: 'program that loaded this file',
+    MATCH_CERTIFICATE: 'same certificate thumbprint',
 }
 # Matches whose note names the file the entry is about.
 _NOTE_FILE_MATCHES = frozenset({MATCH_ARGUMENT, MATCH_SIBLING, MATCH_NAME, MATCH_SAME_HASH, MATCH_INSIDE})

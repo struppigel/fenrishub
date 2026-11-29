@@ -462,6 +462,9 @@ assert('Escape closes the box', !CorrelationInfo.isOpen());
         ['loads', 'loaded_by'].every((m) => CorrelationFormat.INFO_MATCHES.has(m))
         && CorrelationFormat.MATCH_NOTES.loads === 'file this program loaded'
         && CorrelationFormat.MATCH_NOTES.loaded_by === 'program that loaded this file');
+    assert('a root certificate and the files signed with it are an informational link about another line',
+        CorrelationFormat.INFO_MATCHES.has('certificate')
+        && CorrelationFormat.MATCH_NOTES.certificate === 'same certificate thumbprint');
     CorrelationInfo.open({ lineText: 'x', getEntries: () => [installed(31, '2026-11-01 02:11:27', { flags: ['!injection-host'] })],
         isOwn: isSpor, onJump: () => {} });
     assert('an injected Windows accessory (Spor 0.12.0) is a warning',
