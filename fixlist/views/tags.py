@@ -329,6 +329,7 @@ def _tag_editor(request, tag, prefill=None):
         'advanced_open': bool(tag and (
             tag.exclude_pattern or tag.match_statuses or tag.match_entry_types
             or tag.match_scope != RuleTag.SCOPE_ANY or tag.match_log_lines or tag.match_centralbox
+            or tag.implied_tags.exists()
         )),
         'scope_choices': RuleTag.SCOPE_CHOICES,
         # The default first; get_default() makes sure there is one to preselect.

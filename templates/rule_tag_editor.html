@@ -205,11 +205,6 @@
         <textarea id="tagDescription" placeholder="notes for analysts: what this is, reference links"></textarea>
     </div>
     <div class="form-group">
-        <label>also found with this tag</label>
-        <div class="tag-editor-note">Wherever this tag is found, these tags are found too - and the tags they imply in turn. E.g. a malware family tag implying its malware type.</div>
-        <div id="tagImpliedPicker"></div>
-    </div>
-    <div class="form-group">
         <label class="checkbox-label" for="tagAutoApply">
             <input type="checkbox" id="tagAutoApply">
             apply automatically to new rules that match
@@ -256,6 +251,11 @@
             <label class="checkbox-label"><input type="checkbox" value="{{ value }}"> {{ label }}</label>
             {% endfor %}
         </div>
+    </fieldset>
+    <fieldset class="tag-conditions">
+        <legend>also found with this tag</legend>
+        <div class="tag-editor-note">Wherever this tag is found, these tags are found too - and the tags they imply in turn. E.g. a malware family tag implying its malware type.</div>
+        <div id="tagImpliedPicker"></div>
     </fieldset>
     <fieldset class="tag-conditions">
         <legend>suggest these speeches when the tag is found</legend>

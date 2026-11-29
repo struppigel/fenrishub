@@ -1088,6 +1088,10 @@ const CaseCorrelations = (function () {
         // Lines with code '' linked to their own file's FILES hash: marked
         // anyway (neutral), so the hash shows without hovering.
         hashLines: new Set(Array.isArray(data.self_hash_lines) ? data.self_hash_lines.map(String) : []),
+        // Line no -> the status the stored centralbox verdicts of its own
+        // file's FILES hash give it: the colour when nothing else gives one.
+        // Updated when the line's entries are fetched (after a lookup too).
+        centralbox: data.self_centralbox && typeof data.self_centralbox === 'object' ? { ...data.self_centralbox } : {},
         entries: {},    // line no -> its entries, once fetched
         pending: {},    // line no -> the fetch in flight
         failed: {},     // line no -> the last fetch failed (the next open tries again)
@@ -1109,11 +1113,16 @@ const CaseCorrelations = (function () {
     }
 
     // The line's marker status: the worse of the FRST lines' verdict
-    // (reverse) and the self links' letter.
+    // (reverse) and the self links' letter; without either, the centralbox
+    // verdict of the line's own file (lowest: anything else overrides it).
     function statusOf(no) {
         const reverseStatus = (data.lines[no] || {}).status || '';
         const code = hasSelf(no) ? String(selfLinks.codes[no] || '') : '';
         const own = STATUS_CLASS[code] ? code : '';
+        if (!reverseStatus && !own) {
+            const verdict = hasSelf(no) ? String(selfLinks.centralbox[no] || '') : '';
+            return STATUS_CLASS[verdict] ? verdict : '';
+        }
         if (!reverseStatus || !own) return reverseStatus || own;
         const order = (window.Fenris && Fenris.status && Fenris.status.precedence) || [];
         const rank = letter => (order.indexOf(letter) === -1 ? order.length : order.indexOf(letter));
@@ -1133,6 +1142,8 @@ const CaseCorrelations = (function () {
                 if (!answer || !Array.isArray(answer.entries)) throw new Error('answer');
                 selfLinks.entries[no] = answer.entries;
                 delete selfLinks.failed[no];
+                if (typeof answer.centralbox === 'string' && answer.centralbox) selfLinks.centralbox[no] = answer.centralbox;
+                else delete selfLinks.centralbox[no];
                 // What the entries say now decides the lookup icon.
                 if (lookupPossible(answer.entries)) selfLinks.lookup.add(no);
                 else selfLinks.lookup.delete(no);
@@ -1151,9 +1162,10 @@ const CaseCorrelations = (function () {
         return 'nothing more is known about this line';
     }
 
-    // A lookup is possible for a self-link line whose entries are not here yet.
+    // A lookup is possible for a self-link line: by the server's list until
+    // its entries are here, then by what they say (loadSelf keeps the set).
     function selfLookup(no) {
-        return lookupConfig.can_lookup && hasSelf(no) && !selfLinks.entries[no] && selfLinks.lookup.has(no);
+        return lookupConfig.can_lookup && hasSelf(no) && selfLinks.lookup.has(no);
     }
 
     // An entry of this log itself (Defender events of its Addition part).
@@ -1223,9 +1235,11 @@ const CaseCorrelations = (function () {
             lookup: { canLookup: lookupConfig.can_lookup, urls: LOOKUP_URLS },
             // After a lookup: the self links too (their FILES hashes carry the
             // stored centralbox result). Other lines fetch theirs again when opened.
+            // The markers again once they are here: the lookup's verdict may
+            // colour the line (selfLinks.centralbox) and change its icon.
             refresh: () => {
                 selfLinks.entries = {};
-                return refresh().then(() => (hasSelf(no) && selfLinks.url ? loadSelf(no) : null));
+                return refresh().then(() => (hasSelf(no) && selfLinks.url ? loadSelf(no).then(drawMarkers) : null));
             },
             trigger,
         });

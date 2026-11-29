@@ -1,14 +1,23 @@
 """The log page marks a Spor line linked to its own file's FILES hash even when
 nothing about it is notable (spor_self.SelfLinks.hash_lines, views/centralbox.py
 add_self_link_context `self_hash_lines`): a "loaded:" script with a hash shows
-its icon without hovering. The codes (and so the API) stay as they were."""
+its icon without hovering. The codes (and so the API) stay as they were.
+
+The stored centralbox verdict of that hash colours such a line when nothing
+else gives it a status (`self_centralbox`, the endpoint's `centralbox`)."""
+
+from datetime import timedelta
 
 from django.test import SimpleTestCase, TestCase
+from django.urls import reverse
+from django.utils import timezone
 
-from ..correlations.spor_self import compute
+from ..correlations import spor_self
+from ..correlations.spor_self import centralbox_status, compute
 from ..log_types import LOG_TYPE_SPOR
+from ..models import HashVerdict
 from ..views.centralbox import add_self_link_context
-from .factories import make_uploaded_log
+from .factories import make_uploaded_log, make_user
 
 CMD = 'C:\\Windows\\System32\\cmd.exe'
 PLD = 'C:\\ProgramData\\MyCompany\\MyApp\\cache\\pld.cmd'
@@ -78,3 +87,55 @@ class PageContextTests(TestCase):
         # Lines with a marker of their own already are not listed again.
         self.assertFalse(any(context['self_lines'][no] for no in context['self_hash_lines']))
         self.assertEqual(context['self_hash_lines'], sorted(context['self_hash_lines'], key=int))
+
+
+def store_verdict(sha, verdict):
+    now = timezone.now()
+    HashVerdict.objects.update_or_create(sha256=sha.lower(), defaults={
+        'state': HashVerdict.STATE_KNOWN, 'verdict': verdict, 'checked_at': now,
+        'next_check_at': now + timedelta(days=7),
+    })
+
+
+class CentralboxStatusTests(SimpleTestCase):
+    def test_only_files_entries_through_links_that_may_rate_count(self):
+        verdict = {'state': 'known', 'verdict': 'malicious'}
+        own = {'kind': 'file_info', 'line_no': 9, 'centralbox': verdict}
+        self.assertEqual(centralbox_status([own]), 'B')
+        self.assertEqual(centralbox_status([{**own, 'centralbox': {'state': 'known', 'verdict': 'clean'}}]), 'C')
+        self.assertEqual(centralbox_status([{**own, 'centralbox': {'state': 'known', 'verdict': 'suspicious'}}]), '!')
+        # A loaded file, a folder, a mention: they say nothing about the line's own file.
+        self.assertEqual(centralbox_status([{**own, 'match': 'loads'}]), '')
+        self.assertEqual(centralbox_status([{**own, 'in_folder': True}]), '')
+        self.assertEqual(centralbox_status([{**own, 'kind': 'mention'}]), '')
+        self.assertEqual(centralbox_status([{**own, 'centralbox': {'state': 'unknown'}}]), '')
+        self.assertEqual(centralbox_status([]), '')
+
+
+class CentralboxColourTests(TestCase):
+    def setUp(self):
+        spor_self._cache.clear()
+        self.upload = make_uploaded_log('spor-hash', log_type=LOG_TYPE_SPOR, content=SPOR)
+
+    def test_no_verdict_no_colour(self):
+        self.assertEqual(add_self_link_context(self.upload, {})['self_centralbox'], {})
+
+    def test_the_verdict_of_its_own_files_hash_goes_into_the_page_context(self):
+        store_verdict(PLD_SHA, 'malicious')
+        context = add_self_link_context(self.upload, {})
+        self.assertEqual(context['self_centralbox'].get(LOADED), 'B')
+        # Through what it loaded only: informational, no colour.
+        self.assertNotIn(PROGRAM, context['self_centralbox'])
+        # The codes stay what the log text says.
+        self.assertEqual(context['self_lines'][LOADED], '')
+        store_verdict(PLD_SHA, 'clean')
+        self.assertEqual(add_self_link_context(self.upload, {})['self_centralbox'].get(LOADED), 'C')
+
+    def test_the_endpoint_gives_the_line_its_centralbox_status(self):
+        self.client.force_login(make_user())
+        url = reverse('spor_self_links_api')
+        answer = self.client.get(url, {'upload_id': 'spor-hash', 'line': LOADED}).json()
+        self.assertEqual(answer['centralbox'], '')
+        store_verdict(PLD_SHA, 'suspicious')
+        answer = self.client.get(url, {'upload_id': 'spor-hash', 'line': LOADED}).json()
+        self.assertEqual(answer['centralbox'], '!')

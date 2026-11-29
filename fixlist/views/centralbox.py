@@ -28,6 +28,7 @@ from ..correlation_keys import line_path_keys
 from ..file_hashes import is_md5, is_sha256
 from ..log_types import LOG_TYPE_SPOR
 from ..models import HashVerdict, RuleTag, UploadedLog, UploadedLogFileHash
+from ..status_types import dominant_status
 from ..tagging import centralbox_tags_by_sha, tag_implications, with_implied
 from ..validators import PayloadValidator
 
@@ -485,8 +486,11 @@ def add_self_link_context(uploaded_log, context):
     entries when its info box opens (all of them would be too big for the
     page), `self_hash_lines` [line no]: lines with code '' that link to their
     own file's FILES hash (SelfLinks.hash_lines; marked anyway, so the hash
-    shows without hovering), and `self_lookup` [line no]: lines whose linked
-    FILES hashes have no centralbox report yet (their icon offers a lookup).
+    shows without hovering), `self_centralbox` {line no: status letter}: the
+    colour the stored centralbox verdicts of a line's own file (or copy) give
+    it, which the page uses only when nothing else gives the line a status,
+    and `self_lookup` [line no]: lines whose linked FILES hashes have no
+    centralbox report yet (their icon offers a lookup).
     Never raises; the context unchanged for other logs."""
     if uploaded_log.log_type != LOG_TYPE_SPOR:
         return context
@@ -506,6 +510,7 @@ def add_self_link_context(uploaded_log, context):
             (no for no in links.hash_lines() if not links.codes.get(no)), key=int,
         )
         context['self_url'] = f"{reverse('spor_self_links_api')}?upload_id={uploaded_log.upload_id}"
+        context['self_centralbox'] = _self_centralbox_lines(links.rating_hashes())
         if context.get('can_lookup'):
             context['self_lookup'] = _self_lookup_lines(links.linked_hashes())
         return context
@@ -518,31 +523,64 @@ def add_self_link_context(uploaded_log, context):
 _VERDICT_CHUNK = 900
 
 
+def _known_verdicts(linked):
+    """(sha of, {SHA-256: verdict}) for the hashes of `linked` ({no: {SHA-256
+    or MD5}}): `sha of(hash)` is the SHA-256 a hash stands for ('' for an MD5
+    centralbox has not resolved), the dict the verdicts of those with a
+    centralbox report (state known). Database only."""
+    shas = {value for hashes in linked.values() for value in hashes if is_sha256(value)}
+    md5_map = centralbox.resolve_md5s({value for hashes in linked.values() for value in hashes if is_md5(value)})
+    wanted = sorted(shas | set(md5_map.values()))
+    verdicts = {}
+    for start in range(0, len(wanted), _VERDICT_CHUNK):
+        verdicts.update(HashVerdict.objects.filter(
+            sha256__in=wanted[start:start + _VERDICT_CHUNK], state=HashVerdict.STATE_KNOWN,
+        ).values_list('sha256', 'verdict'))
+
+    def sha_of(value):
+        return value if is_sha256(value) else md5_map.get(value, '')
+
+    return sha_of, verdicts
+
+
 def _self_lookup_lines(linked):
     """[line no] of the lines (linked: {no: {SHA-256 or MD5}}) with a hash
     that has no centralbox report (state known), as CentralboxLookup.targets
     decides for the hashes it is given. Database only."""
-    shas = {value for hashes in linked.values() for value in hashes if is_sha256(value)}
-    md5_map = centralbox.resolve_md5s({value for hashes in linked.values() for value in hashes if is_md5(value)})
-    wanted = sorted(shas | set(md5_map.values()))
-    known = set()
-    for start in range(0, len(wanted), _VERDICT_CHUNK):
-        known.update(HashVerdict.objects.filter(
-            sha256__in=wanted[start:start + _VERDICT_CHUNK], state=HashVerdict.STATE_KNOWN,
-        ).values_list('sha256', flat=True))
+    sha_of, verdicts = _known_verdicts(linked)
 
     def open_hash(value):
-        sha = value if is_sha256(value) else md5_map.get(value, '')
-        return not (sha and sha in known)
+        sha = sha_of(value)
+        return not (sha and sha in verdicts)
 
     return sorted((no for no, hashes in linked.items() if any(open_hash(value) for value in hashes)), key=int)
+
+
+def _self_centralbox_lines(linked):
+    """{line no: status letter} the stored centralbox verdicts of the lines'
+    rating FILES hashes (linked: SelfLinks.rating_hashes) give them
+    (spor_self.centralbox_status): the log page's fallback colour for lines
+    nothing else gives a status. Database only; lines without one left out."""
+    if not linked:
+        return {}
+    sha_of, verdicts = _known_verdicts(linked)
+    found = {}
+    for no, hashes in linked.items():
+        status = dominant_status([
+            status for status in (spor_self.verdict_status(verdicts.get(sha_of(value))) for value in hashes) if status
+        ], default='')
+        if status:
+            found[no] = status
+    return found
 
 
 @login_required
 @require_http_methods(['GET'])
 def spor_self_links_api(request):
-    """{entries: [entry]}: what the other lines of a Spor log say about one
-    of its lines (?upload_id=...&line=N, correlations/spor_self.py)."""
+    """{entries: [entry], centralbox: status letter or ''}: what the other
+    lines of a Spor log say about one of its lines (?upload_id=...&line=N,
+    correlations/spor_self.py), and the colour their stored centralbox
+    verdicts give it when nothing else does (spor_self.centralbox_status)."""
     upload_id = (request.GET.get('upload_id') or '').strip()
     line = (request.GET.get('line') or '').strip()
     # The content (up to a few MB) only on a cache miss of for_upload.
@@ -555,7 +593,7 @@ def spor_self_links_api(request):
     # The stored centralbox result of each FILES hash (database only): the
     # info box shows it, and offers a lookup for the hashes without one.
     entries = add_stored_results(links.entries(line)) if links is not None else []
-    return JsonResponse({'entries': entries})
+    return JsonResponse({'entries': entries, 'centralbox': spor_self.centralbox_status(entries)})
 
 
 # Summary severity (log_highlighting.SummaryItem) for a correlation status letter.

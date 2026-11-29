@@ -808,6 +808,14 @@ class BasicTagEditorTests(TestCase):
         response = self.client.get(reverse('rule_tag_edit', args=[tag.pk]))
         self.assertFalse(response.context['advanced_open'])
 
+    def test_implied_tags_sit_under_more_options_and_open_them(self):
+        tag = RuleTag.objects.create(name='emotet', match_pattern='emotet')
+        tag.implied_tags.add(RuleTag.objects.create(name='banker'))
+        response = self.client.get(reverse('rule_tag_edit', args=[tag.pk]))
+        self.assertTrue(response.context['advanced_open'])
+        content = response.content.decode()
+        self.assertLess(content.index('id="tagAdvanced"'), content.index('id="tagImpliedPicker"'))
+
     def test_tags_saved_without_scope_look_anywhere(self):
         post_json(self.client, 'rule_tag_save_api', {'name': 'renloader', 'match_pattern': 'renpy'})
         self.assertEqual(RuleTag.objects.get(name='renloader').match_scope, RuleTag.SCOPE_ANY)

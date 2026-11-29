@@ -31,7 +31,9 @@ not one whose lines say malware was injected into it (!injection-host).
 Only the same file, a copy and the summary / detail pair give a line a status
 (self_status), and only a strong one: a Defender detection, !known-malware, a
 strong flag or a signature that does not hold (B / P / !). Everything else
-informs. Pure: the log's text only, nothing from the database.
+informs. Pure: the log's text only, nothing from the database. The stored
+centralbox verdicts of the same links' FILES hashes (centralbox_status) are a
+fallback the log page applies only to lines without any other status.
 """
 
 import logging
@@ -44,7 +46,7 @@ from ..status_types import dominant_status
 from .collector import MAX_INSIDE_ENTRIES, MAX_RELATED_PER_LINE, LineEntries
 from .entries import (
     FLAGGED_STATUSES, MATCH_DETAIL, MATCH_INSIDE, MATCH_LOADED_BY, MATCH_LOADS, MATCH_NAME, MATCH_NAMED_BY,
-    MATCH_NAMED_LIKE, MATCH_SAME_HASH, MATCH_SIBLING, MATCH_SUMMARY, finding_status,
+    MATCH_NAMED_LIKE, MATCH_SAME_HASH, MATCH_SIBLING, MATCH_SUMMARY, _VERDICT_STATUS, finding_status,
 )
 from .folders import is_broad_folder
 from .related import _EMPTY_SHA256, _RelatedIndex, _both_installed
@@ -115,6 +117,26 @@ def self_status(entries):
     return dominant_status([rating_status(entry) for entry in entries or ()], default='')
 
 
+def verdict_status(verdict):
+    """The status letter of a centralbox verdict (malicious B, suspicious !,
+    clean C), '' for none."""
+    return _VERDICT_STATUS.get(verdict or '', '')
+
+
+def centralbox_status(entries):
+    """The status the stored centralbox verdicts of a line's FILES links give
+    it (only links that may rate: its own file, a copy), '' for none. Lower
+    than everything else: the log page uses it only when neither the line's
+    code nor the FRST lines give the line a status."""
+    return dominant_status([
+        status for status in (
+            verdict_status((entry.get('centralbox') or {}).get('verdict'))
+            for entry in entries or ()
+            if rates(entry) and entry.get('kind') == 'file_info' and isinstance(entry.get('centralbox'), dict)
+        ) if status
+    ], default='')
+
+
 def _status(collector):
     return dominant_status([
         status for status in (finding_status(entry) for entry, extra in collector.links if _rates(entry, extra))
@@ -176,17 +198,27 @@ class SelfLinks:
                 found[str(no)] = hashes
         return found
 
+    def rating_hashes(self):
+        """{line no (str): {hash}}: the SHA-256 (else the MD5) of each FILES
+        line a line links to through a link that may rate (_rates: its own
+        file, a copy), for the line's centralbox colour (centralbox_status).
+        Not through a host, a loaded file, a detail or a folder."""
+        found = {}
+        for no, collector in self._links.items():
+            hashes = {
+                entry.get('sha256') or entry.get('md5') for entry, extra in collector.links
+                if entry.get('kind') == 'file_info' and _rates(entry, extra)
+            } - {'', None}
+            if hashes:
+                found[str(no)] = hashes
+        return found
+
     def hash_lines(self):
         """[line no (str)] of the lines linked to the FILES line of their own
-        file (or of a copy: the links that may rate, _rates) with a hash: the
-        log page gives them a marker even when nothing about them is notable,
-        so a "loaded:" line shows that its file's hash is known and can be
-        looked up. Not through a host, a loaded file, a detail or a folder."""
-        return [
-            str(no) for no, collector in self._links.items()
-            if any(entry.get('kind') == 'file_info' and (entry.get('sha256') or entry.get('md5'))
-                   and _rates(entry, extra) for entry, extra in collector.links)
-        ]
+        file (or of a copy) with a hash (rating_hashes): the log page gives
+        them a marker even when nothing about them is notable, so a "loaded:"
+        line shows that its file's hash is known and can be looked up."""
+        return list(self.rating_hashes())
 
     def as_dict(self):
         """{line no (str): [entry]} of every linked line."""
