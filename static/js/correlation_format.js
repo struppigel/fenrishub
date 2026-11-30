@@ -35,6 +35,7 @@ window.CorrelationFormat = (function () {
         loaded_by: 'program that loaded this file',
         // A root certificate line and the files signed with that certificate.
         certificate: 'same certificate thumbprint',
+        signed: 'file signed with this certificate',
     };
 
     // Matches that only inform and never give a status
@@ -44,7 +45,7 @@ window.CorrelationFormat = (function () {
     // Matches about another file than the line's (each names it in
     // `other_path`), or about another line: never compared as one file.
     const OTHER_FILE_MATCHES = new Set(['sibling', 'name', 'same_hash', 'inside', 'timing', 'detail', 'named_by', 'named_like',
-        'loads', 'loaded_by', 'certificate']);
+        'loads', 'loaded_by', 'certificate', 'signed']);
 
     // Line-verdict status letter -> the marker / icon colour class.
     const STATUS_CLASS = { B: 'b', P: 'p', C: 'c', A: 'a', '!': 'w', G: 'g', S: 's', I: 'i', J: 'j' };

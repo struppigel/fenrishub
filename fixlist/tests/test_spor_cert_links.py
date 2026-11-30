@@ -8,8 +8,8 @@ from django.test import SimpleTestCase, TestCase
 from django.urls import reverse
 
 from .. import centralbox
-from ..correlations.entries import INFO_MATCHES, MATCH_CERTIFICATE, MATCH_NOTES, entry_status
-from ..correlations.spor_self import self_links
+from ..correlations.entries import INFO_MATCHES, MATCH_CERTIFICATE, MATCH_NOTES, MATCH_SIGNED, entry_status
+from ..correlations.spor_self import compute, self_links
 from ..models import InfectionCase, InfectionCaseLog, UploadedLogFileHash
 from .factories import make_uploaded_log, make_user
 from .test_case_correlations import cache_analysis
@@ -41,6 +41,15 @@ SPOR = '\n'.join([
     '==================== End of log. Scan took 9.9 s ====',
 ])
 LINES = SPOR.split('\n')
+# The same log with a Defender detection of the signed file.
+DETECTED = SPOR.replace(
+    "--- Root certificates added (not Windows' own) ---",
+    '--- Defender events (newest first) ---\n'
+    '(line: time [event] what <==== flags)\n'
+    f'2026-11-14 07:22:00 [1117] Defender action taken: Trojan:Win32/Malgent!MSR => {MINER}; action Quarantine\n'
+    '\n'
+    "--- Root certificates added (not Windows' own) ---",
+)
 MINER_LINE = ('FirewallRules: [{B9C239BF-4783-4D69-939C-AD2918E4CC74}] => (Allow) '
               'C:\\WINDOWS\\SysWOW64\\CompatTelRunner.exe (Microsoft Windows -> Microsoft Corporation)')
 
@@ -67,7 +76,7 @@ class SporCertificateLinkTests(SimpleTestCase):
         self.assertEqual(linked(self.links, MINER_NO),
                          {SUMMARY_NO: MATCH_CERTIFICATE, ROOT_NO: MATCH_CERTIFICATE})
         for no in (SUMMARY_NO, ROOT_NO):
-            self.assertEqual(linked(self.links, no).get(MINER_NO), MATCH_CERTIFICATE)
+            self.assertEqual(linked(self.links, no).get(MINER_NO), MATCH_SIGNED)
         (miner,) = [entry for entry in self.links[str(ROOT_NO)] if entry['line_no'] == MINER_NO]
         self.assertEqual(miner['other_path'], MINER)
 
@@ -75,10 +84,31 @@ class SporCertificateLinkTests(SimpleTestCase):
         self.assertEqual(linked(self.links, TOOL_NO), {})
         self.assertNotIn(TOOL_NO, linked(self.links, ROOT_NO))
 
-    def test_the_link_informs_and_gives_no_status(self):
+    def test_the_root_informs_the_file_and_the_file_rates_the_root(self):
         self.assertIn(MATCH_CERTIFICATE, INFO_MATCHES)
+        self.assertNotIn(MATCH_SIGNED, INFO_MATCHES)
         self.assertEqual(MATCH_NOTES[MATCH_CERTIFICATE], 'same certificate thumbprint')
+        self.assertEqual(MATCH_NOTES[MATCH_SIGNED], 'file signed with this certificate')
         self.assertEqual(entry_status({'match': MATCH_CERTIFICATE, 'severity': 'b'}), '')
+        self.assertEqual(entry_status({'match': MATCH_SIGNED, 'severity': 'b'}), 'B')
+
+    def test_a_detected_signed_file_makes_the_root_malicious(self):
+        lines = DETECTED.split('\n')
+        line_of = lambda prefix: next(no for no, text in enumerate(lines, start=1) if text.startswith(prefix))
+        detection = next(no for no, text in enumerate(lines, start=1) if '[1117]' in text)
+        summary, root = line_of('2026-04-27 22:39:59 [Defender]'), line_of('2026-04-27 22:39:59 [machine]')
+        links = compute('spor-cert', DETECTED)
+        self.assertEqual((links.codes[str(summary)], links.codes[str(root)]), ('B', 'B'))
+        self.assertEqual({entry['line_no']: entry['match'] for entry in links.entries(root)}[detection], MATCH_SIGNED)
+
+    def test_a_root_alone_gives_the_signed_file_no_status(self):
+        # A custom root is a hint: the file it signed gets a marker, no status.
+        self.assertEqual(compute('spor-cert', SPOR).codes[str(MINER_NO)], 'm')
+
+    def test_the_signed_files_hash_colours_the_root(self):
+        # The log page colours a line by the centralbox verdicts of these hashes.
+        hashes = compute('spor-cert', SPOR).rating_hashes()
+        self.assertEqual((hashes[str(ROOT_NO)], hashes[str(SUMMARY_NO)]), ({'42' * 32}, {'42' * 32}))
 
 
 class FrstCertificateLinkTests(TestCase):

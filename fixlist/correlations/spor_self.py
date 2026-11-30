@@ -22,8 +22,8 @@ strongest match). Kinds of links (`match` of an entry, entries.MATCH_NOTES):
 - 'loads' / 'loaded_by': a program's PREFETCH line and the lines of the files
   its "loaded:" sub-lines name, and the other way round (a dropper and the
   Node.js it unpacked, an injected charmap.exe and its malware's library);
-- 'certificate': a root certificate line and the FILES lines of the files
-  signed with a certificate of its thumbprint, both ways (a miner signed with
+- 'certificate' / 'signed': a FILES line and the root certificate line of
+  its signature's thumbprint, and the other way round (a miner signed with
   the fake "Microsoft Windows" root it installed).
 A program a prefetch entry knows by name only ("CHARMAP.EXE") links its
 PREFETCH and TIMELINE lines as 'name' (spor_source.pfname_key; no status:
@@ -31,7 +31,8 @@ the name alone does not make two programs one file).
 'host' marks a host program (cmd.exe, rundll32.exe, ...) named on many lines;
 not one whose lines say malware was injected into it (!injection-host).
 
-Only the same file, a copy and the summary / detail pair give a line a status
+Only the same file, a copy, the summary / detail pair and, for a root
+certificate line, the files signed with it give a line a status
 (self_status), and only a strong one: a Defender detection, !known-malware, a
 strong flag or a signature that does not hold (B / P / !). Everything else
 informs. Pure: the log's text only, nothing from the database. The stored
@@ -49,7 +50,7 @@ from ..status_types import dominant_status
 from .collector import MAX_INSIDE_ENTRIES, MAX_RELATED_PER_LINE, LineEntries
 from .entries import (
     FLAGGED_STATUSES, MATCH_CERTIFICATE, MATCH_DETAIL, MATCH_INSIDE, MATCH_LOADED_BY, MATCH_LOADS, MATCH_NAME, MATCH_NAMED_BY,
-    MATCH_NAMED_LIKE, MATCH_SAME_HASH, MATCH_SIBLING, MATCH_SUMMARY, _VERDICT_STATUS, finding_status,
+    MATCH_NAMED_LIKE, MATCH_SAME_HASH, MATCH_SIBLING, MATCH_SIGNED, MATCH_SUMMARY, _VERDICT_STATUS, finding_status,
 )
 from .folders import is_broad_folder
 from .related import _EMPTY_SHA256, _RelatedIndex, _both_installed
@@ -61,7 +62,7 @@ logger = logging.getLogger(__name__)
 # A typed key's prefix -> the match of the entries found through it.
 _TYPED_MATCHES = {'run': 'registry', 'svc': 'service', 'task': 'task', 'uninstall': 'uninstall', 'msi': 'msi'}
 # The links whose entries may give a line its status, and the statuses they may give.
-RATING_MATCHES = frozenset({None, MATCH_SAME_HASH, MATCH_SUMMARY})
+RATING_MATCHES = frozenset({None, MATCH_SAME_HASH, MATCH_SUMMARY, MATCH_SIGNED})
 SELF_STATUSES = frozenset({'B', 'P', '!'})
 
 
@@ -290,9 +291,7 @@ def compute(upload_id, content):
     for no, partners in facts.partners.items():
         for partner in partners:
             at(no).add(partner, MATCH_SUMMARY)
-    for no, signed in facts.certs.items():
-        for entry in signed:
-            at(no).add(entry, MATCH_CERTIFICATE, other_path=entry.get('path') or '')
+    _add_certs(facts, at)
     flagged = _flagged_keys(index)
     injected = _injected_keys(index)
     # The same file / entry elsewhere in the log.
@@ -347,6 +346,30 @@ def _add_folders(index, related, at):
                         listed[folder['line_no']] = count + at(folder['line_no']).add(
                             entry, MATCH_INSIDE, other_path=path,
                         )
+
+
+def _add_certs(facts, at):
+    """A FILES line gets the root certificate lines of its signature's
+    thumbprint ('certificate', informational: a custom root alone does not make
+    a file malware); a root certificate line gets the FILES lines of the files
+    signed with it and their other lines with a strong finding (a Defender
+    detection, !known-malware) as 'signed', which rate: malware signed with a
+    root makes the root malicious, and the files' centralbox verdicts colour it
+    (rating_hashes)."""
+    for no, linked in facts.certs.items():
+        for entry in linked:
+            if entry.get('kind') != 'file_info':
+                at(no).add(entry, MATCH_CERTIFICATE)
+                continue
+            path = entry.get('path') or ''
+            at(no).add(entry, MATCH_SIGNED, other_path=path)
+            for key in facts.by_line.get(entry['line_no'], ()):
+                if not is_path_key(key):
+                    continue
+                for other in facts.index.get(key, ()):
+                    if (other is not entry and not other.get('folder')
+                            and finding_status(other) in SELF_STATUSES):
+                        at(no).add(other, MATCH_SIGNED, other_path=path or key)
 
 
 def _add_details(facts, at):

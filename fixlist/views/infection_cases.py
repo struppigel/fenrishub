@@ -511,16 +511,19 @@ def view_infection_case(request, case_id):
             infection_case.reference_url = (request.POST.get('reference_url') or '').strip()
             requested_status = (request.POST.get('status') or '').strip()
             infection_case.auto_assign_new_items = is_truthy(request.POST.get('auto_assign_new_items'))
+            old_status = infection_case.status
             infection_case.set_status(requested_status)
             try:
                 infection_case.full_clean()
             except ValidationError as exc:
                 flash_validation_errors(request, exc)
             else:
-                infection_case.save()
-                if 'other_usernames' in request.POST:
-                    infection_case.set_extra_usernames(request.POST.get('other_usernames') or '')
-                messages.success(request, 'Case details updated.')
+                with transaction.atomic():
+                    infection_case.save()
+                    if 'other_usernames' in request.POST:
+                        infection_case.set_extra_usernames(request.POST.get('other_usernames') or '')
+                    hidden = infection_case.hide_fixlists_if_closed(old_status)
+                messages.success(request, f'Case details updated.{_hidden_fixlists_note(hidden)}')
             return redirect('view_infection_case', case_id=infection_case.case_id)
 
         if action == 'seed_username_items':
@@ -850,14 +853,23 @@ def infection_case_set_status_view(request, case_id):
             return redirect('view_infection_case', case_id=infection_case.case_id)
         return redirect('infection_cases')
 
+    old_status = infection_case.status
     if not infection_case.set_status(requested_status):
         messages.error(request, 'Invalid case status.')
         return back()
 
-    infection_case.save(update_fields=['status', 'reopened_at', 'updated_at'])
+    with transaction.atomic():
+        infection_case.save(update_fields=['status', 'reopened_at', 'updated_at'])
+        hidden = infection_case.hide_fixlists_if_closed(old_status)
     verb = 'reopened' if requested_status == InfectionCase.STATUS_OPEN else 'closed'
-    messages.success(request, f'Case {infection_case.case_id} {verb}.')
+    messages.success(request, f'Case {infection_case.case_id} {verb}.{_hidden_fixlists_note(hidden)}')
     return back()
+
+
+def _hidden_fixlists_note(count):
+    if not count:
+        return ''
+    return f' {count} fixlist{"" if count == 1 else "s"} hidden from guests.'
 
 
 @login_required

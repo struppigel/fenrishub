@@ -242,8 +242,12 @@ MATCH_NAMED_LIKE = 'named_like'
 MATCH_LOADS = 'loads'
 MATCH_LOADED_BY = 'loaded_by'
 # A Spor root certificate line and the FILES lines of the files signed with a
-# certificate of the same thumbprint, both ways (spor_source._cert_links).
+# certificate of the same thumbprint (spor_source._cert_links): the file's
+# line gets the root ('certificate', informational), the root's line gets the
+# file and its strong findings ('signed': malware signed with a root makes
+# the root malicious).
 MATCH_CERTIFICATE = 'certificate'
+MATCH_SIGNED = 'signed'
 # The role of the mention that sums up what is said about a folder line's files.
 ROLE_FILES_INSIDE = 'files inside'
 # The statuses an entry found through a match may give its line (all for a
@@ -328,6 +332,7 @@ MATCH_NOTES = {
     MATCH_LOADS: 'file this program loaded',
     MATCH_LOADED_BY: 'program that loaded this file',
     MATCH_CERTIFICATE: 'same certificate thumbprint',
+    MATCH_SIGNED: 'file signed with this certificate',
 }
 # Matches whose note names the file the entry is about.
 _NOTE_FILE_MATCHES = frozenset({MATCH_ARGUMENT, MATCH_SIBLING, MATCH_NAME, MATCH_SAME_HASH, MATCH_INSIDE})

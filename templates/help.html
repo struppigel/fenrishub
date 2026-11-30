@@ -541,6 +541,7 @@
     <p>Pressing the small red <strong>x</strong> button will detach an uploaded log reference from the case view. It does <strong>not</strong> delete logs or fixlists. It does however delete notes since these are only available in cases. Metadata cannot be deleted from here, only if you delete the whole case.</p>
 
     <p>To prevent cases from auto-assigning logs or just to mark them as done for yourself, press the small pencil on the META entry. Then change the status to closed.</p>
+    <p>Closing an actual case (not a training case), whether by hand or by the 30-day auto-close, hides its fixlists from guests, so their share links only work for signed-in helpers. A fixlist that is also part of another open case stays public. Reopening a case does not make its fixlists public again; use <strong>publish</strong> on the fixlist for that.</p>
 
     <img src="{% static 'images/help/16-case-edit-meta.png' %}" alt="Edit case meta to closed" loading="lazy">
 

@@ -15,7 +15,7 @@ from ..models import (
     UploadedLog,
 )
 from ..views.infection_cases import _build_case_timeline
-from ..views.utils import _autoclose_stale_cases
+from ..views.utils import _autoclose_stale_cases, _close_stale_cases
 
 
 class InfectionCaseViewTests(TestCase):
@@ -1682,3 +1682,149 @@ class AutoCloseStaleCasesTests(TestCase):
         self.assertEqual(response.status_code, 200)
         case.refresh_from_db()
         self.assertEqual(case.status, InfectionCase.STATUS_CLOSED)
+
+
+class ClosingCaseHidesFixlistsTests(TestCase):
+    def setUp(self):
+        self.user = User.objects.create_user(username='alice', password='password123')
+        self.client.login(username='alice', password='password123')
+
+    def _case(self, username='target_user', **kwargs):
+        kwargs.setdefault('auto_assign_new_items', False)
+        return InfectionCase.objects.create(owner=self.user, username=username, **kwargs)
+
+    def _linked_fixlist(self, *cases, **kwargs):
+        fixlist = Fixlist.objects.create(owner=self.user, username='target_user', content='fix', **kwargs)
+        for case in cases:
+            InfectionCaseFixlist.objects.get_or_create(case=case, fixlist=fixlist, defaults={'added_by': self.user})
+        return fixlist
+
+    def _close(self, case):
+        return self.client.post(
+            reverse('infection_case_set_status', args=[case.case_id]),
+            {'status': InfectionCase.STATUS_CLOSED},
+            follow=True,
+        )
+
+    def test_closing_with_status_button_hides_linked_fixlists_only(self):
+        case = self._case()
+        linked = self._linked_fixlist(case)
+        unlinked = Fixlist.objects.create(owner=self.user, username='someone_else', content='fix')
+
+        response = self._close(case)
+
+        linked.refresh_from_db()
+        unlinked.refresh_from_db()
+        self.assertFalse(linked.is_public)
+        self.assertTrue(unlinked.is_public)
+        self.assertContains(response, '1 fixlist hidden from guests.')
+
+    def test_closing_with_edit_form_hides_linked_fixlists(self):
+        case = self._case()
+        linked = self._linked_fixlist(case)
+
+        self.client.post(
+            reverse('view_infection_case', args=[case.case_id]),
+            {'action': 'update_case', 'status': InfectionCase.STATUS_CLOSED},
+        )
+
+        linked.refresh_from_db()
+        self.assertFalse(linked.is_public)
+
+    def test_saving_edit_form_of_already_closed_case_hides_nothing(self):
+        case = self._case(status=InfectionCase.STATUS_CLOSED)
+        linked = self._linked_fixlist(case)
+
+        self.client.post(
+            reverse('view_infection_case', args=[case.case_id]),
+            {'action': 'update_case', 'status': InfectionCase.STATUS_CLOSED},
+        )
+
+        linked.refresh_from_db()
+        self.assertTrue(linked.is_public)
+
+    def test_autoclose_hides_fixlists_of_closed_cases(self):
+        stale = self._case()
+        InfectionCase.objects.filter(pk=stale.pk).update(created_at=timezone.now() - timedelta(days=31))
+        fixlist = self._linked_fixlist(stale)
+        Fixlist.objects.filter(pk=fixlist.pk).update(created_at=timezone.now() - timedelta(days=31))
+        active = self._case(username='active_user')
+        active_fixlist = self._linked_fixlist(active)
+
+        _autoclose_stale_cases()
+
+        fixlist.refresh_from_db()
+        active_fixlist.refresh_from_db()
+        self.assertFalse(fixlist.is_public)
+        self.assertTrue(active_fixlist.is_public)
+
+    def test_closing_training_case_keeps_fixlists_public(self):
+        case = self._case(is_training=True)
+        linked = self._linked_fixlist(case)
+
+        self._close(case)
+
+        linked.refresh_from_db()
+        self.assertTrue(linked.is_public)
+
+    def test_fixlist_of_another_open_real_case_stays_public(self):
+        case = self._case()
+        other = self._case(username='other_name')
+        shared = self._linked_fixlist(case, other)
+
+        self._close(case)
+
+        shared.refresh_from_db()
+        self.assertTrue(shared.is_public)
+
+    def test_fixlist_also_in_open_training_case_is_hidden(self):
+        case = self._case()
+        training = self._case(username='other_name', is_training=True)
+        shared = self._linked_fixlist(case, training)
+
+        self._close(case)
+
+        shared.refresh_from_db()
+        self.assertFalse(shared.is_public)
+
+    def test_reopening_does_not_publish_again(self):
+        case = self._case()
+        linked = self._linked_fixlist(case)
+        self._close(case)
+
+        self.client.post(
+            reverse('infection_case_set_status', args=[case.case_id]),
+            {'status': InfectionCase.STATUS_OPEN},
+        )
+
+        linked.refresh_from_db()
+        self.assertFalse(linked.is_public)
+
+    def test_trashed_fixlist_is_hidden_so_restoring_keeps_it_hidden(self):
+        case = self._case()
+        trashed = self._linked_fixlist(case, deleted_at=timezone.now())
+
+        self._close(case)
+
+        trashed.refresh_from_db()
+        self.assertFalse(trashed.is_public)
+
+    def test_autoclose_spares_case_reopened_since_the_scan(self):
+        # The scan saw the case open and stale; before the close ran, a helper
+        # closed and reopened it, so reopened_at is now after the cutoff.
+        cutoff = timezone.now() - timedelta(days=30)
+        case = self._case(reopened_at=timezone.now())
+        fixlist = self._linked_fixlist(case)
+
+        self.assertEqual(_close_stale_cases([case.pk], cutoff), 0)
+
+        case.refresh_from_db()
+        fixlist.refresh_from_db()
+        self.assertEqual(case.status, InfectionCase.STATUS_OPEN)
+        self.assertTrue(fixlist.is_public)
+
+    def test_autoclose_skips_case_closed_by_hand_since_the_scan(self):
+        cutoff = timezone.now() - timedelta(days=30)
+        case = self._case(status=InfectionCase.STATUS_CLOSED)
+
+        self.assertEqual(_close_stale_cases([case.pk], cutoff), 0)

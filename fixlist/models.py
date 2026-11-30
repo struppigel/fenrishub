@@ -2096,6 +2096,39 @@ class InfectionCase(models.Model):
         self.status = new_status
         return True
 
+    @classmethod
+    def hide_fixlists_of_closed(cls, case_ids):
+        """Hide from guests (is_public=False) the fixlists of the given real
+        cases, except those still linked to another open, live, real case.
+        Trashed fixlists are hidden too, so restoring one does not make it
+        public again. Returns the number of fixlists hidden."""
+        still_needed = Fixlist.objects.filter(
+            infection_case_links__case__status=cls.STATUS_OPEN,
+            infection_case_links__case__is_training=False,
+            infection_case_links__case__deleted_at__isnull=True,
+        ).values('pk')
+        pks = list(
+            Fixlist.objects
+            .filter(
+                is_public=True,
+                infection_case_links__case_id__in=list(case_ids),
+                infection_case_links__case__is_training=False,
+            )
+            .exclude(pk__in=still_needed)
+            .values_list('pk', flat=True)
+            .distinct()
+        )
+        if not pks:
+            return 0
+        return Fixlist.objects.filter(pk__in=pks).update(is_public=False)
+
+    def hide_fixlists_if_closed(self, old_status):
+        """After a status change from `old_status`: if this real case was just
+        closed, hide its fixlists from guests. Returns the number hidden."""
+        if old_status != self.STATUS_OPEN or self.status != self.STATUS_CLOSED or self.is_training:
+            return 0
+        return self.hide_fixlists_of_closed([self.pk])
+
     def save(self, *args, **kwargs):
         self.clean()
         if self.is_training:

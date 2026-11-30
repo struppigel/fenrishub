@@ -16,7 +16,8 @@ from ..correlation_keys import MATCH_ARGUMENT, MATCH_HOST, MATCH_PATH, installed
 from ..machine_signals import SYSTEM_UNKNOWN
 from .entries import (
     INFO_MATCHES, KIND_RANK, MATCH_CERTIFICATE, MATCH_DETAIL, MATCH_INSIDE, MATCH_LOADED_BY, MATCH_LOADS, MATCH_NAME,
-    MATCH_NAMED_BY, MATCH_NAMED_LIKE, MATCH_SAME_HASH, MATCH_SIBLING, MATCH_SUMMARY, MATCH_TIMING, entry_status,
+    MATCH_NAMED_BY, MATCH_NAMED_LIKE, MATCH_SAME_HASH, MATCH_SIBLING, MATCH_SIGNED, MATCH_SUMMARY, MATCH_TIMING,
+    entry_status,
 )
 
 
@@ -38,7 +39,7 @@ IN_FOLDER = 'in_folder'
 _ORDER = (
     # 'uninstall' before the MSI product code of the same Uninstall entry:
     # both say "same installed program", by its key first.
-    None, MATCH_ARGUMENT, 'uninstall', '*typed*', MATCH_SUMMARY, MATCH_SAME_HASH, IN_FOLDER, MATCH_INSIDE, MATCH_DETAIL,
+    None, MATCH_ARGUMENT, 'uninstall', '*typed*', MATCH_SUMMARY, MATCH_SAME_HASH, MATCH_SIGNED, IN_FOLDER, MATCH_INSIDE, MATCH_DETAIL,
     MATCH_NAMED_BY, MATCH_LOADS, MATCH_LOADED_BY, MATCH_CERTIFICATE, MATCH_HOST, MATCH_SIBLING, MATCH_NAMED_LIKE, MATCH_NAME, MATCH_TIMING,
 )
 MATCH_STRENGTH = {match: rank for rank, match in enumerate(_ORDER)}

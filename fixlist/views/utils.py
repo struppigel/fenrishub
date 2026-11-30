@@ -15,6 +15,7 @@ from django.contrib import messages
 from django.contrib.auth.models import User
 from django.conf import settings
 from django.core.cache import cache
+from django.db import transaction
 from django.db.models import Max, Q
 from django.urls import reverse
 from urllib.parse import parse_qsl, urlencode
@@ -90,9 +91,30 @@ def _autoclose_stale_cases():
         if last_activity < cutoff:
             stale_ids.append(case.pk)
 
+    return _close_stale_cases(stale_ids, cutoff)
+
+
+def _close_stale_cases(stale_ids, cutoff):
+    """Close the cases the scan found stale and hide their fixlists.
+
+    The scan and this step are separate queries, so each case is checked again
+    under a row lock: one closed and reopened in between (open, reopened_at
+    after the cutoff) or closed by hand stays as it is. Returns the number closed.
+    """
     if not stale_ids:
         return 0
-    return InfectionCase.objects.filter(pk__in=stale_ids).update(status=InfectionCase.STATUS_CLOSED)
+    with transaction.atomic():
+        closing = list(
+            InfectionCase.objects.select_for_update()
+            .filter(pk__in=stale_ids, status=InfectionCase.STATUS_OPEN)
+            .filter(Q(reopened_at__isnull=True) | Q(reopened_at__lt=cutoff))
+            .values_list('pk', flat=True)
+        )
+        if not closing:
+            return 0
+        closed = InfectionCase.objects.filter(pk__in=closing).update(status=InfectionCase.STATUS_CLOSED)
+        InfectionCase.hide_fixlists_of_closed(closing)
+    return closed
 
 
 def _anonymous_upload_limit() -> tuple[int, int]:
