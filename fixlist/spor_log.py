@@ -42,6 +42,11 @@ SECTION_USB = 'USB DRIVES'
 # (PavinLoader), each folder a line ending in "\" with "entry:" (its programs,
 # scripts, .resx), "others:" (other names) and "group:" sub-lines.
 SECTION_DROPS = 'DROP FOLDERS'
+# Spor 0.14.0: chat and wallet apps whose code was changed (Discord's index.js,
+# Electron apps' app.asar), found by a sweep, each file a line with "content:"
+# and "urls:" (details), "script:" (a client mod's file), "program:" (the
+# app's program), "module:" (new .node files) and "folder:" sub-lines.
+SECTION_PATCHED = 'PATCHED APPS'
 SECTION_REMOTE = 'REMOTE ACCESS'
 SECTION_PREFETCH = 'PREFETCH'
 # Sections read by their own functions, not as mentions (iter_mentions).
@@ -178,6 +183,10 @@ _PATH_SUB_KEYS = frozenset({
 })
 # REMOTE ACCESS "[RMM folder]" lines (Spor 0.6.0): "exe: <path>", "file: <time> <path>".
 _REMOTE_PATH_SUB_KEYS = frozenset({'exe', 'file'})
+# PATCHED APPS (Spor 0.14.0): "program: <path> [status]", the Electron app's
+# program, and "folder: <path>\", a resources\app folder Electron loads before
+# app.asar (elsewhere both are details PERSISTENCE and SOFTWARE fold into their line).
+_PATCHED_PATH_SUB_KEYS = frozenset({'program', 'folder'})
 # TIMELINE sub-lines that are files with their own time ("path: X [status] =>
 # <time>, ...", "script: X => <created>; N bytes").
 _TIMELINE_SUB_KEYS = frozenset({'path', 'script'})
@@ -1145,7 +1154,8 @@ def iter_mentions(lines, known=None):
             sub = _sub_line(body)
             if sub is not None:
                 key, value = sub
-                path_key = key in _PATH_SUB_KEYS or (title == SECTION_REMOTE and key in _REMOTE_PATH_SUB_KEYS)
+                path_key = (key in _PATH_SUB_KEYS or (title == SECTION_REMOTE and key in _REMOTE_PATH_SUB_KEYS)
+                            or (title == SECTION_PATCHED and key in _PATCHED_PATH_SUB_KEYS))
                 item = split_item(value, known, profile) if path_key else None
                 if (key == 'dll' and item is not None
                         and any(mention.path.lower() == item.item.lower() for mention in current)):
@@ -1160,7 +1170,8 @@ def iter_mentions(lines, known=None):
                         # loaded by the program of the line (a Run value's or task's target), not the registry entry
                         owner = next((mention.path for mention in current if mention.role == 'target'), owner)
                     # a group's first folder keys like that folder's own line (without the "\")
-                    path = folder_path(item.item) if key == 'group' else item.item
+                    folder_key = key == 'group' or (title == SECTION_PATCHED and key == 'folder')
+                    path = folder_path(item.item) if folder_key else item.item
                     out.append(Mention(
                         index + 1, path, title, subsection, item.time or (parent.time if parent else ''),
                         parent.tags if parent else '', stripped[:300], key,
@@ -1185,8 +1196,9 @@ def iter_mentions(lines, known=None):
                 folder = (title == SECTION_DEFENDER and item.tags in ('Paths', 'Paths (policy)')
                           and 'exclusion' in subsection.lower())
                 path = item.item
-                if title in (SECTION_USB, SECTION_DROPS):
-                    # Folders end in "\"; a hidden or flagged one speaks for its files.
+                if title in (SECTION_USB, SECTION_DROPS, SECTION_PATCHED):
+                    # Folders end in "\"; a hidden or flagged one speaks for its files
+                    # (PATCHED APPS: an app.asar folder, a client mod's loader).
                     folder = is_hidden_folder(item)
                     path = folder_path(path)
                 current.append(Mention(index + 1, path, role='item', status=item.status, folder=folder,
