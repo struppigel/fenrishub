@@ -188,7 +188,7 @@ def redirect_preserving_filters(request, target_url_name):
     never submit `channel` or `type`, so they're harmless there.
     """
     params = {}
-    for key in ('q', 'u', 'type'):
+    for key in ('q', 'u', 'type', 'spam'):
         value = (request.POST.get(key) or request.GET.get(key) or '').strip()
         if value:
             params[key] = value

@@ -1,0 +1,73 @@
+{% extends 'base.html' %}
+
+{% block title %}Apply Spam Rules - Fenris{% endblock %}
+
+{% block page_context_label %}spam filter / apply{% endblock %}
+
+{% block content %}
+<h2>apply spam rules to existing logs</h2>
+<p class="muted">
+    Live logs the {{ enabled_rules }} enabled rule{{ enabled_rules|pluralize }} match now, each with the first rule that matches.
+    Deletion-protected logs, logs restored from the trash and logs from logged-in helpers are left out.
+    Logs uploaded before the spam filter existed may come from a helper: they are unchecked. Uncheck the logs to keep.
+</p>
+
+<div class="button-group" style="margin: 10px 0;">
+    <a href="{% url 'spam_rules' %}"><button type="button">back to rules</button></a>
+</div>
+
+{% if stopped_early %}
+<div class="regex-warning" style="margin-bottom: 8px;">Only the newest {{ scanned }} logs were checked, to keep the page fast. Trash these and apply again to check older logs.</div>
+{% endif %}
+{% if logs %}
+<div class="muted" style="margin-bottom: 8px;">
+    {{ total }} matching log{{ total|pluralize }}{% if total > limit %}; showing the newest {{ limit }}, apply again for the rest{% endif %}
+</div>
+<form method="post" onsubmit="return confirm('Move the checked logs to the trash as spam?');">
+    {% csrf_token %}
+    <table class="data-table">
+        <thead>
+            <tr>
+                <th><input type="checkbox" id="sprSelectAll" title="check or uncheck all"></th>
+                <th>upload</th>
+                <th>rule</th>
+                <th>forum username</th>
+                <th>filename</th>
+                <th>log type</th>
+                <th>channel</th>
+                <th>uploaded</th>
+                <th>note</th>
+            </tr>
+        </thead>
+        <tbody>
+            {% for log in logs %}
+            <tr>
+                <td><input type="checkbox" name="selected" value="{{ log.upload_id }}" class="spr-select"{% if log.uploaded_logged_in is not None %} checked{% endif %}></td>
+                <td><a href="{% url 'view_uploaded_log' log.upload_id %}" target="_blank" rel="noopener">{{ log.upload_id }}</a></td>
+                <td>{{ log.matched_rule.name }}</td>
+                <td>{{ log.forum_username }}</td>
+                <td>{{ log.original_filename }}</td>
+                <td>{{ log.log_type }}</td>
+                <td>{% if log.recipient_user %}{{ log.recipient_user.username }}{% else %}general{% endif %}</td>
+                <td>{{ log.created_at|date:"Y-m-d H:i" }}</td>
+                <td class="muted">{% if log.uploaded_logged_in is None %}uploaded before the spam filter, may be a helper's{% endif %}</td>
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+    <button type="submit" class="delete-btn">trash checked logs as spam</button>
+</form>
+<script>
+(function () {
+    const all = document.getElementById('sprSelectAll');
+    all.addEventListener('change', () => {
+        document.querySelectorAll('.spr-select').forEach((box) => { box.checked = all.checked; });
+    });
+})();
+</script>
+{% elif enabled_rules %}
+<p class="muted">No live log matches the enabled rules.</p>
+{% else %}
+<p class="muted">No rule is enabled.</p>
+{% endif %}
+{% endblock %}

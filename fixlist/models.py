@@ -1410,6 +1410,19 @@ class UploadedLog(AnalysisCountsBase):
     # Small precomputed [[label, value, severity], ...] chips for tool logs
     # (ESET, MAU, SecurityCheck, ...) shown in the uploads / cases lists.
     tool_stats = models.JSONField(default=list, blank=True)
+    # Set when the spam filter trashed the log at upload (or a moderator applied
+    # a spam rule to it); is_spam outlives the rule, cleared on restore.
+    is_spam = models.BooleanField(default=False)
+    # Set when someone restores the log from the trash: the spam filter's
+    # "apply to existing" never trashes it again.
+    spam_exempt = models.BooleanField(default=False)
+    # Uploaded by a logged-in user (through the upload page, or a helper's copy);
+    # the spam filter leaves those alone, like merges (created_by set). None:
+    # uploaded before this was recorded, so unknown.
+    uploaded_logged_in = models.BooleanField(null=True, default=False)
+    spam_rule = models.ForeignKey(
+        'SpamFilterRule', null=True, blank=True, on_delete=models.SET_NULL, related_name='trashed_logs',
+    )
     ANALYSIS_STATUS_FIELD_MAP = {
         'B': 'count_malware',
         'P': 'count_pup',
@@ -1450,7 +1463,10 @@ class UploadedLog(AnalysisCountsBase):
             generated_upload_id = True
         self.content_hash = self.compute_content_hash(self.content)
         try:
-            super().save(*args, **kwargs)
+            # A savepoint per attempt: a failed INSERT inside a caller's
+            # transaction must not abort it before the retry.
+            with transaction.atomic():
+                super().save(*args, **kwargs)
             return
         except IntegrityError as exc:
             if not (self._state.adding and generated_upload_id and 'upload_id' in str(exc).lower()):
@@ -1461,7 +1477,8 @@ class UploadedLog(AnalysisCountsBase):
         for _ in range(5):
             self.upload_id = self._generate_unique_upload_id()
             try:
-                super().save(*args, **kwargs)
+                with transaction.atomic():
+                    super().save(*args, **kwargs)
                 return
             except IntegrityError as retry_exc:
                 if 'upload_id' not in str(retry_exc).lower():
@@ -1658,6 +1675,126 @@ class UploadedLog(AnalysisCountsBase):
                 return candidate
 
         raise ValidationError('Unable to generate a unique upload id.')
+
+
+class SpamFilterRule(models.Model):
+    """A moderator's rule that trashes anonymous uploads as spam (see spam_filter.py).
+
+    Every condition that is set must hold: each non-empty pattern must be found
+    in its field, and the content length must lie within the bounds that are
+    set (both inclusive).
+    """
+
+    # (pattern field, UploadedLog field it is matched against, label)
+    PATTERN_FIELDS = (
+        ('content_pattern', 'content', 'content'),
+        ('username_pattern', 'forum_username', 'forum username'),
+        ('filename_pattern', 'original_filename', 'filename'),
+        ('log_type_pattern', 'log_type', 'log type'),
+    )
+
+    name = models.CharField(max_length=120)
+    notes = models.TextField(blank=True, default='')
+    content_pattern = models.TextField(blank=True, default='')
+    username_pattern = models.TextField(blank=True, default='')
+    filename_pattern = models.TextField(blank=True, default='')
+    log_type_pattern = models.TextField(blank=True, default='')
+    min_content_length = models.PositiveIntegerField(null=True, blank=True, default=None)
+    max_content_length = models.PositiveIntegerField(null=True, blank=True, default=None)
+    ignore_case = models.BooleanField(default=True)
+    is_enabled = models.BooleanField(default=True, db_index=True)
+    created_by = models.ForeignKey(
+        User, null=True, blank=True, on_delete=models.SET_NULL, related_name='created_spam_rules',
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['id']
+
+    def __str__(self):
+        return self.name
+
+    def patterns(self):
+        """[(upload field, pattern, label)] of the patterns that are set."""
+        return [
+            (upload_field, getattr(self, attr), label)
+            for attr, upload_field, label in self.PATTERN_FIELDS
+            if getattr(self, attr)
+        ]
+
+    def has_length_bounds(self) -> bool:
+        return self.min_content_length is not None or self.max_content_length is not None
+
+    def length_label(self) -> str:
+        """'length 0-200', 'length >= 5000' or '' when no bound is set."""
+        low, high = self.min_content_length, self.max_content_length
+        if low is not None and high is not None:
+            return f'length {low}-{high}'
+        if low is not None:
+            return f'length >= {low}'
+        if high is not None:
+            return f'length <= {high}'
+        return ''
+
+    def clean(self):
+        super().clean()
+        from .tagging import pattern_error
+
+        errors = {}
+        for attr, _upload_field, label in self.PATTERN_FIELDS:
+            value = (getattr(self, attr) or '').strip()
+            setattr(self, attr, value)
+            if value:
+                message = pattern_error(value, label=f'{label.capitalize()} regex', subject='upload')
+                if message:
+                    errors[attr] = message
+        low, high = self.min_content_length, self.max_content_length
+        if low is not None and high is not None and low > high:
+            errors['max_content_length'] = 'Maximum length must not be smaller than the minimum length.'
+        if not errors and not self.patterns():
+            if not self.has_length_bounds():
+                errors['content_pattern'] = 'Set at least one regex or a content length bound.'
+            elif high is None and not low:
+                errors['min_content_length'] = (
+                    'A minimum length of 0 alone matches every upload; set a maximum, a larger minimum or a regex.'
+                )
+        if errors:
+            raise ValidationError(errors)
+
+
+class SpamFilterHit(models.Model):
+    """One log the spam filter trashed; outlives the log (trash is purged after
+    7 days) and the rule, for the spam statistics."""
+
+    SOURCE_UPLOAD = 'upload'
+    SOURCE_RETROACTIVE = 'retroactive'
+    SOURCE_CHOICES = [
+        (SOURCE_UPLOAD, 'At upload'),
+        (SOURCE_RETROACTIVE, 'Applied to existing'),
+    ]
+
+    rule = models.ForeignKey(
+        SpamFilterRule, null=True, blank=True, on_delete=models.SET_NULL, related_name='hits',
+    )
+    rule_name = models.CharField(max_length=120)
+    upload = models.ForeignKey(
+        'UploadedLog', null=True, blank=True, on_delete=models.SET_NULL, related_name='spam_hits',
+    )
+    upload_id_text = models.CharField(max_length=64, blank=True, default='')
+    source = models.CharField(max_length=16, choices=SOURCE_CHOICES, default=SOURCE_UPLOAD)
+    forum_username = models.CharField(max_length=100, blank=True, default='')
+    original_filename = models.CharField(max_length=255, blank=True, default='')
+    log_type = models.CharField(max_length=32, blank=True, default='')
+    content_length = models.PositiveIntegerField(default=0)
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+    restored_at = models.DateTimeField(null=True, blank=True, default=None)
+
+    class Meta:
+        ordering = ['-created_at', '-id']
+
+    def __str__(self):
+        return f'{self.rule_name}: {self.upload_id_text}'
 
 
 class UploadedLogAnalysis(models.Model):
@@ -2433,6 +2570,10 @@ def update_uploaded_log_stat_snapshot(instance, shared_payload, shared_line_tags
     """
     if instance.pk is None or instance.created_at is None:
         return
+    if instance.is_spam:
+        # Spam stays out of /stats/ (an analysis can finish after the filter trashed the log).
+        UploadedLogStat.objects.filter(source_id=instance.pk).delete()
+        return
     defaults = _uploaded_log_stat_metadata(instance)
     summary = (shared_payload or {}).get('summary') if isinstance(shared_payload, dict) else None
     # Non-analyzable log types (Fixlog, Unknown) have no summary: count_* stay zero.
@@ -2506,6 +2647,9 @@ def _snapshot_uploaded_log_stats(sender, instance, raw=False, **kwargs):
     if raw or instance.created_at is None:
         return
     existing = UploadedLogStat.objects.filter(source_id=instance.pk).first()
+    if existing is None and instance.is_spam:
+        # Spam stays out of /stats/; restoring the log clears is_spam and saves.
+        return
     metadata = _uploaded_log_stat_metadata(instance)
     if existing is None:
         # First save: create the row with zeroed counts; recalc will fill them in.
@@ -2612,14 +2756,23 @@ def _auto_assign_new_uploaded_log_to_infection_cases(sender, instance, created, 
         return
     if instance.deleted_at is not None:
         return
+    auto_assign_uploaded_log_to_infection_cases(instance)
 
+
+def auto_assign_uploaded_log_to_infection_cases(instance):
+    """Add a new live log to its forum user's open cases, and route a
+    general-channel log to the cases' owner when there is exactly one.
+
+    Runs when a log is created, and when a log the spam filter trashed at upload
+    (so it skipped this) is restored.
+    """
     candidate_cases = InfectionCase.objects.auto_assign_targets(instance.forum_username)
 
     if instance.recipient_user_id is None:
         candidate_owner_ids = list(candidate_cases.values_list('owner_id', flat=True).distinct())
         if len(candidate_owner_ids) == 1:
             assigned_owner_id = candidate_owner_ids[0]
-            sender.objects.filter(pk=instance.pk, recipient_user__isnull=True).update(
+            UploadedLog.objects.filter(pk=instance.pk, recipient_user__isnull=True).update(
                 recipient_user_id=assigned_owner_id,
                 updated_at=timezone.now(),
             )

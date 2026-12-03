@@ -184,8 +184,30 @@ def soft_delete_uploaded_log(log: UploadedLog) -> None:
 
 
 def restore_uploaded_log(log: UploadedLog) -> None:
-    """Restore a trashed uploaded log."""
-    trash.restore(log)
+    """Restore a trashed uploaded log.
+
+    A log the spam filter trashed loses its spam mark, its hits count as false
+    positives, one caught at upload joins its forum user's cases as a new upload
+    would, and it is analyzed now (spam caught at upload never was).
+    Any restored log is exempt from the spam filter from then on.
+    """
+    log.spam_exempt = True
+    if not log.is_spam:
+        trash.restore(log, 'spam_exempt')
+        return
+    from .models import SpamFilterHit, auto_assign_uploaded_log_to_infection_cases
+    from .spam_filter import mark_restored
+
+    # Only a log caught at upload skipped the case assignment of new logs; one
+    # trashed later went through it already (and may have been moved since).
+    caught_at_upload = log.spam_hits.filter(source=SpamFilterHit.SOURCE_UPLOAD).exists()
+    log.is_spam = False
+    log.spam_rule = None
+    trash.restore(log, 'spam_exempt', 'is_spam', 'spam_rule')
+    mark_restored(log)
+    if caught_at_upload:
+        auto_assign_uploaded_log_to_infection_cases(log)
+    schedule_analysis_stats_recalc(log)
 
 
 def resolve_ordered_logs_for_merge(selected_ids: list[str], scoped_qs):

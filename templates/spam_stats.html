@@ -1,0 +1,246 @@
+{% extends 'base.html' %}
+
+{% block title %}Spam Statistics - Fenris{% endblock %}
+
+{% block page_context_label %}spam filter / stats{% endblock %}
+
+{% block extra_css %}
+<style>
+    .sps-range-form {
+        display: flex;
+        align-items: end;
+        gap: 12px;
+        flex-wrap: wrap;
+        margin-bottom: 8px;
+    }
+    .sps-range-form label {
+        display: flex;
+        flex-direction: column;
+        font-size: 12px;
+        color: var(--la-text-muted);
+        gap: 4px;
+    }
+    .sps-range-form input[type="date"] {
+        background: var(--la-bg-2);
+        color: var(--la-text-main);
+        border: 1px solid var(--la-border);
+        padding: 4px 6px;
+        font-family: inherit;
+        font-size: 13px;
+        color-scheme: dark;
+    }
+    .sps-cards {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+        gap: 12px;
+    }
+    .sps-card {
+        background: var(--la-bg-2);
+        border: 1px solid var(--la-border);
+        padding: 12px 14px;
+    }
+    .sps-card-label {
+        font-size: 11px;
+        color: var(--la-text-muted);
+        text-transform: lowercase;
+        letter-spacing: 0.04em;
+    }
+    .sps-card-value {
+        font-size: 22px;
+        font-weight: 600;
+        color: var(--la-text-primary);
+        margin-top: 4px;
+    }
+    .sps-card.warning .sps-card-value { color: var(--la-warning-text); }
+    .sps-section {
+        margin-top: 24px;
+    }
+    .sps-section h3 {
+        margin-bottom: 8px;
+    }
+    .sps-chart-wrap {
+        position: relative;
+        background: var(--la-bg-2);
+        border: 1px solid var(--la-border);
+        padding: 12px;
+        height: 280px;
+    }
+    .sps-chart-wrap canvas {
+        width: 100% !important;
+        height: 100% !important;
+    }
+    .sps-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+        gap: 16px;
+        align-items: start;
+    }
+</style>
+{% endblock %}
+
+{% block content %}
+<nav class="panel-tabs" aria-label="spam filter">
+    <a class="panel-tab" href="{% url 'spam_rules' %}">rules</a>
+    <a class="panel-tab tab-active" href="{% url 'spam_stats' %}" aria-current="page">statistics</a>
+</nav>
+<div class="divider"></div>
+
+<form method="get" class="sps-range-form">
+    <label>start date<input type="date" name="start" value="{{ start_date }}"></label>
+    <label>end date<input type="date" name="end" value="{{ end_date }}"></label>
+    <button type="submit">apply</button>
+    <a href="{% url 'spam_stats' %}"><button type="button">reset</button></a>
+    <a href="{% url 'spam_stats' %}?all=1"><button type="button" title="everything from the first upload on">all time</button></a>
+    <span style="font-size: 12px; color: var(--la-text-muted);">showing {{ start_date }} &rarr; {{ end_date }}</span>
+</form>
+
+<div class="sps-cards">
+    <div class="sps-card">
+        <div class="sps-card-label">spam caught</div>
+        <div class="sps-card-value">{{ spam.caught }}</div>
+    </div>
+    <div class="sps-card">
+        <div class="sps-card-label">at upload / applied later</div>
+        <div class="sps-card-value">{{ spam.at_upload }} / {{ spam.retroactive }}</div>
+    </div>
+    <div class="sps-card">
+        <div class="sps-card-label">share of all uploads</div>
+        <div class="sps-card-value">{{ spam.upload_share_percent }}%</div>
+    </div>
+    <div class="sps-card warning">
+        <div class="sps-card-label">restored (false positives)</div>
+        <div class="sps-card-value">{{ spam.restored }} ({{ spam.false_positive_percent }}%)</div>
+    </div>
+</div>
+
+{% if spam.caught %}
+<div class="sps-section">
+    <h3>spam caught per {{ granularity }}</h3>
+    <div class="sps-chart-wrap"><canvas id="spamPerBucketChart"></canvas></div>
+</div>
+
+<div class="sps-section">
+    <h3>rules</h3>
+    <table class="data-table">
+        <thead>
+            <tr>
+                <th>rule</th>
+                <th class="num">hits</th>
+                <th class="num">restored</th>
+                <th class="num">false positives</th>
+                <th>last hit</th>
+            </tr>
+        </thead>
+        <tbody>
+            {% for row in spam.rules %}
+            <tr>
+                <td>{% if row.rule_id %}<a href="{% url 'edit_spam_rule' row.rule_id %}">{{ row.label }}</a>{% else %}<span class="muted">{{ row.label }}</span>{% endif %}</td>
+                <td class="num">{{ row.hits }}</td>
+                <td class="num">{{ row.restored }}</td>
+                <td class="num">{{ row.false_positive_percent }}%</td>
+                <td>{{ row.last_hit|date:"Y-m-d H:i" }}</td>
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+</div>
+
+<div class="sps-section sps-grid">
+    <div>
+        <h3>content length</h3>
+        <table class="data-table">
+            <thead><tr><th>characters</th><th class="num">logs</th><th class="num">share</th></tr></thead>
+            <tbody>
+                {% for row in spam.lengths %}
+                <tr><td>{{ row.label }}</td><td class="num">{{ row.count }}</td><td class="num">{{ row.percent }}%</td></tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    <div>
+        <h3>log types</h3>
+        <table class="data-table">
+            <thead><tr><th>log type</th><th class="num">logs</th></tr></thead>
+            <tbody>
+                {% for row in spam.log_types %}
+                <tr><td>{{ row.name }}</td><td class="num">{{ row.count }}</td></tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    <div>
+        <h3>top forum usernames</h3>
+        <table class="data-table">
+            <thead><tr><th>forum username</th><th class="num">logs</th></tr></thead>
+            <tbody>
+                {% for row in spam.usernames %}
+                <tr><td>{{ row.name }}</td><td class="num">{{ row.count }}</td></tr>
+                {% empty %}
+                <tr><td colspan="2" class="muted">none</td></tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    <div>
+        <h3>top filenames</h3>
+        <table class="data-table">
+            <thead><tr><th>filename</th><th class="num">logs</th></tr></thead>
+            <tbody>
+                {% for row in spam.filenames %}
+                <tr><td>{{ row.name }}</td><td class="num">{{ row.count }}</td></tr>
+                {% empty %}
+                <tr><td colspan="2" class="muted">none</td></tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</div>
+{% else %}
+<p class="muted sps-section">The spam filter caught nothing in this range.</p>
+{% endif %}
+
+{{ spam.series|json_script:"data-spam-series" }}
+{% endblock %}
+
+{% block extra_js %}
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+<script>
+(function () {
+    const canvas = document.getElementById('spamPerBucketChart');
+    const el = document.getElementById('data-spam-series');
+    if (!canvas || !el || typeof Chart === 'undefined') return;
+    const data = JSON.parse(el.textContent);
+    if (!data.series.length) return;
+    const styles = getComputedStyle(document.documentElement);
+    const css = (name, fallback) => (styles.getPropertyValue(name) || fallback).trim();
+    const muted = css('--la-text-muted', '#7da466');
+    const border = css('--la-border', '#2f2f2f');
+    const palette = [
+        css('--la-text-primary', '#9fcf82'), css('--la-info', '#8eb6d8'), '#b48ead', '#88c0d0', '#d08770', '#a3be8c',
+    ];
+    const restoredColor = css('--la-warning-text', '#f0d28f');
+    new Chart(canvas, {
+        type: 'line',
+        data: {
+            labels: data.days,
+            datasets: data.series.map((s, i) => {
+                const color = s.label === 'restored (false positives)' ? restoredColor : palette[i % palette.length];
+                return {
+                    label: s.label, data: s.data, borderColor: color, backgroundColor: color,
+                    tension: 0.2, pointRadius: 2, fill: false,
+                };
+            }),
+        },
+        options: {
+            responsive: true,
+            maintainAspectRatio: false,
+            plugins: { legend: { labels: { color: muted } } },
+            scales: {
+                x: { ticks: { color: muted }, grid: { color: border } },
+                y: { ticks: { color: muted, precision: 0 }, grid: { color: border }, beginAtZero: true },
+            },
+        },
+    });
+})();
+</script>
+{% endblock %}

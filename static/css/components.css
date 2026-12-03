@@ -42,6 +42,11 @@ button.action-btn.delete-btn {
     color: var(--la-success-text);
 }
 
+/* "trashed by the spam filter" marker in the uploads trash. */
+.spam-state {
+    color: var(--la-warning-text);
+}
+
 /* A checkbox with its label text beside it. */
 .checkbox-label {
     display: inline-flex;
@@ -130,6 +135,13 @@ button.action-btn.delete-btn {
     color: var(--la-text-muted);
     border: 1px solid var(--la-border-muted);
     border-bottom-color: transparent;
+}
+
+/* Tabs that are links, not buttons, would take the body's larger font:
+ * give them the buttons' size like the other panel tabs. */
+a.panel-tab {
+    display: inline-block;
+    font-size: 12px;
 }
 
 .panel-tab.tab-active {

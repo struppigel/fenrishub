@@ -1,0 +1,358 @@
+{% extends 'base.html' %}
+
+{% block title %}{% if editing %}Edit{% else %}Add{% endif %} Spam Rule - Fenris{% endblock %}
+
+{% block page_context_label %}spam filter / {% if editing %}edit{% else %}add{% endif %}{% endblock %}
+
+{% block extra_css %}
+<style>
+    .spr-form-top {
+        display: grid;
+        grid-template-columns: 420px 1fr;
+        gap: 14px;
+        margin-bottom: 14px;
+    }
+    @media (max-width: 900px) {
+        .spr-form-top {
+            grid-template-columns: 1fr;
+        }
+    }
+    .spr-form-panel,
+    .spr-test-panel {
+        min-width: 0;
+    }
+    .spr-test-panel {
+        display: flex;
+        flex-direction: column;
+    }
+    .spr-form-panel textarea.spr-regex {
+        min-height: 38px;
+        height: 38px;
+        font-family: Consolas, 'Liberation Mono', Menlo, monospace;
+    }
+    .spr-test-panel textarea {
+        min-height: 220px;
+        flex: 1;
+    }
+    .spr-hint {
+        font-size: 11px;
+        color: var(--la-text-neutral);
+        margin-top: 4px;
+    }
+    .spr-length-row {
+        display: flex;
+        gap: 8px;
+        align-items: center;
+    }
+    .spr-length-row input {
+        width: 130px;
+    }
+    .spr-checkbox-row {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        margin-bottom: 10px;
+    }
+    .spr-result {
+        margin-top: 8px;
+        padding: 8px;
+        font-size: 12px;
+        border: 1px solid var(--la-border-muted);
+        background-color: var(--la-bg-1);
+    }
+    .spr-result.match {
+        border-color: var(--la-success-border);
+        background-color: var(--la-success-bg);
+        color: var(--la-success-text);
+    }
+    .spr-result.nomatch {
+        color: var(--la-text-muted);
+    }
+    .spr-result.err {
+        border-color: var(--la-error-border);
+        background-color: var(--la-error-bg);
+        color: var(--la-error-text);
+    }
+    .spr-log-matches {
+        margin-top: 18px;
+    }
+    .spr-log-matches .checkbox-label {
+        margin-bottom: 8px;
+    }
+    .spr-log-matches .data-table {
+        margin-top: 8px;
+    }
+    .spr-result ul {
+        margin: 6px 0 0 18px;
+        padding: 0;
+    }
+</style>
+{% endblock %}
+
+{% block content %}
+<div class="spr-form-top">
+    <div class="spr-form-panel">
+        <h2>{% if editing %}edit{% else %}add{% endif %} spam rule</h2>
+        <form method="post" id="spamRuleForm">
+            {% csrf_token %}
+            <input type="hidden" name="pk" value="{{ form.pk }}">
+
+            <div class="form-group">
+                <label for="sprName">rule name</label>
+                <input type="text" id="sprName" name="name" value="{{ form.name }}" required maxlength="120" placeholder="e.g. casino link pastes">
+            </div>
+
+            {% for field in pattern_fields %}
+            <div class="form-group">
+                <label for="spr_{{ field.attr }}">{{ field.label }} regex</label>
+                <textarea id="spr_{{ field.attr }}" name="{{ field.attr }}" class="spr-regex" spellcheck="false" data-test-field="{{ field.attr }}">{{ field.value }}</textarea>
+                {% if field.attr == 'log_type_pattern' %}<div class="spr-hint">The detected log type, e.g. <code>^Unknown$</code> for text no log type rule recognizes.</div>{% endif %}
+            </div>
+            {% endfor %}
+
+            <div class="form-group">
+                <label>content length (characters, both bounds inclusive)</label>
+                <div class="spr-length-row">
+                    <input type="number" min="0" id="sprMinLength" name="min_content_length" value="{{ form.min_content_length }}" placeholder="min" data-test-field="min_content_length">
+                    <span class="muted">to</span>
+                    <input type="number" min="0" id="sprMaxLength" name="max_content_length" value="{{ form.max_content_length }}" placeholder="max" data-test-field="max_content_length">
+                </div>
+            </div>
+
+            <div class="spr-checkbox-row">
+                <input type="checkbox" id="sprIgnoreCase" name="ignore_case" {% if form.ignore_case %}checked{% endif %} data-test-field="ignore_case">
+                <label for="sprIgnoreCase" style="margin: 0;">ignore case</label>
+            </div>
+            <div class="spr-checkbox-row">
+                <input type="checkbox" id="sprEnabled" name="is_enabled" {% if form.is_enabled %}checked{% endif %}>
+                <label for="sprEnabled" style="margin: 0;">enabled</label>
+            </div>
+
+            <div class="form-group">
+                <label for="sprNotes">notes (optional)</label>
+                <textarea id="sprNotes" name="notes" style="min-height: 50px;">{{ form.notes }}</textarea>
+            </div>
+
+            <div class="button-group">
+                <button type="submit">{% if editing %}save{% else %}create{% endif %}</button>
+                <a href="{% url 'spam_rules' %}"><button type="button">cancel</button></a>
+            </div>
+        </form>
+    </div>
+
+    <div class="spr-test-panel">
+        <h2>test against a sample upload</h2>
+        <div class="form-group">
+            <label for="sprSampleUsername">forum username</label>
+            <input type="text" id="sprSampleUsername" placeholder="sample forum username">
+        </div>
+        <div class="form-group">
+            <label for="sprSampleFilename">filename</label>
+            <input type="text" id="sprSampleFilename" value="pasted.txt">
+        </div>
+        <div class="form-group" style="flex: 1; display: flex; flex-direction: column;">
+            <label for="sprSampleContent">content</label>
+            <textarea id="sprSampleContent" placeholder="Paste a sample upload here..." spellcheck="false"></textarea>
+        </div>
+        <div id="sprResult" class="spr-result nomatch">Fill in a condition and a sample to test.</div>
+    </div>
+</div>
+
+<div class="spr-log-matches">
+    <h2>matches in current logs</h2>
+    <label class="checkbox-label">
+        <input type="checkbox" id="sprLogMatchesToggle">
+        preview against the {{ preview_max_logs }} newest uploads (all channels, trashed ones included)
+    </label>
+    <div class="muted" id="sprLogMatchCount"></div>
+    <table class="data-table" id="sprLogMatchTable" hidden>
+        <thead>
+            <tr>
+                <th>upload</th>
+                <th>forum username</th>
+                <th>filename</th>
+                <th>log type</th>
+                <th class="num">length</th>
+                <th>channel</th>
+                <th>uploaded</th>
+                <th>note</th>
+            </tr>
+        </thead>
+        <tbody id="sprLogMatchRows"></tbody>
+    </table>
+</div>
+
+<script>
+(function () {
+    const TEST_URL = "{% url 'test_spam_rule_api' %}";
+    const TEST_LOGS_URL = "{% url 'test_spam_rule_logs_api' %}";
+    /* The log page; __UPLOAD_ID__ is swapped for the upload id. */
+    const VIEW_LOG_URL_TEMPLATE = "{% url 'view_uploaded_log' '__UPLOAD_ID__' %}";
+    const LOG_MATCHES_STORAGE_KEY = 'fenris.spamRuleEditor.logMatches';
+    /* The stored-log scan reads up to hundreds of logs, so it waits for a
+     * longer pause in typing than the sample test. */
+    const LOG_MATCHES_DEBOUNCE_MS = 800;
+    const form = document.getElementById('spamRuleForm');
+    const sample = {
+        content: document.getElementById('sprSampleContent'),
+        forum_username: document.getElementById('sprSampleUsername'),
+        original_filename: document.getElementById('sprSampleFilename'),
+    };
+    const result = document.getElementById('sprResult');
+    const logToggle = document.getElementById('sprLogMatchesToggle');
+    const logCount = document.getElementById('sprLogMatchCount');
+    const logTable = document.getElementById('sprLogMatchTable');
+    const logRows = document.getElementById('sprLogMatchRows');
+    let debounceTimer = null;
+    let controller = null;
+    let logTimer = null;
+    let logController = null;
+
+    function setResult(cls, text, items) {
+        result.className = 'spr-result ' + cls;
+        result.textContent = text;
+        if (items && items.length) {
+            const list = document.createElement('ul');
+            items.forEach((item) => {
+                const li = document.createElement('li');
+                li.textContent = item;
+                list.appendChild(li);
+            });
+            result.appendChild(list);
+        }
+    }
+
+    function rulePayload() {
+        const payload = {};
+        form.querySelectorAll('[data-test-field]').forEach((el) => {
+            payload[el.dataset.testField] = el.type === 'checkbox' ? el.checked : el.value;
+        });
+        return payload;
+    }
+
+    async function runTest() {
+        const payload = rulePayload();
+        Object.keys(sample).forEach((key) => { payload[key] = sample[key].value; });
+        if (controller) controller.abort();
+        controller = new AbortController();
+        try {
+            const data = await Fenris.postJson(TEST_URL, payload, { signal: controller.signal });
+            const errors = Object.values(data.errors || {});
+            if (errors.length) {
+                setResult('err', 'The rule cannot be saved like this:', errors);
+                return;
+            }
+            const items = data.fields.map((f) => f.label + ': ' + (f.matches ? 'matches' : 'no match'));
+            if (data.has_length_bounds) {
+                items.push('length ' + data.content_length + ': ' + (data.length_ok ? 'within bounds' : 'outside bounds'));
+            } else {
+                items.push('length ' + data.content_length + ' (no bounds set)');
+            }
+            items.push('detected log type: ' + data.detected_log_type);
+            if (!data.fields.length && !data.has_length_bounds) {
+                setResult('nomatch', 'No condition set yet.', items);
+            } else if (data.matches) {
+                setResult('match', 'This upload would be trashed as spam.', items);
+            } else {
+                setResult('nomatch', 'This upload would be kept.', items);
+            }
+        } catch (e) {
+            if (e.name === 'AbortError') return;
+            setResult('err', e.message);
+        }
+    }
+
+    function cell(row, text) {
+        const td = document.createElement('td');
+        td.textContent = text;
+        row.appendChild(td);
+        return td;
+    }
+
+    function clearLogMatches(message) {
+        clearTimeout(logTimer);
+        if (logController) logController.abort();
+        logRows.innerHTML = '';
+        logTable.hidden = true;
+        logCount.textContent = message || '';
+    }
+
+    function renderLogMatches(data) {
+        logRows.innerHTML = '';
+        const scanned = data.logs_scanned + ' upload' + (data.logs_scanned === 1 ? '' : 's');
+        const found = data.matches.length;
+        let text = found + ' of the newest ' + scanned + ' match' + (found === 1 ? 'es' : '');
+        if (data.timed_out) text += ' (stopped early: the scan took too long)';
+        logCount.textContent = text + '.';
+        data.matches.forEach((match) => {
+            const row = document.createElement('tr');
+            const link = document.createElement('a');
+            link.href = VIEW_LOG_URL_TEMPLATE.replace('__UPLOAD_ID__', encodeURIComponent(match.upload_id));
+            link.target = '_blank';
+            link.rel = 'noopener';
+            link.textContent = match.upload_id;
+            cell(row, '').appendChild(link);
+            cell(row, match.forum_username);
+            cell(row, match.original_filename);
+            cell(row, match.log_type);
+            cell(row, String(match.content_length)).className = 'num';
+            cell(row, match.channel);
+            cell(row, match.created_at);
+            const notes = [];
+            if (match.trashed) notes.push(match.spam ? 'in the trash as spam' : 'in the trash');
+            if (match.protected) notes.push('protected, never trashed');
+            if (match.restored) notes.push('restored before, never trashed again');
+            if (match.from_helper) notes.push('from a logged-in helper, never trashed');
+            if (match.uploader_unknown) notes.push("uploaded before the spam filter, may be a helper's");
+            cell(row, notes.join('; ')).className = 'muted';
+            logRows.appendChild(row);
+        });
+        logTable.hidden = found === 0;
+    }
+
+    async function runLogMatches() {
+        if (logController) logController.abort();
+        logController = new AbortController();
+        logCount.textContent = 'scanning uploads…';
+        try {
+            const data = await Fenris.postJson(TEST_LOGS_URL, rulePayload(), { signal: logController.signal });
+            const errors = Object.values(data.errors || {});
+            if (errors.length) {
+                clearLogMatches(errors.join(' '));
+                return;
+            }
+            renderLogMatches(data);
+        } catch (e) {
+            if (e.name === 'AbortError') return;
+            clearLogMatches(e.message);
+        }
+    }
+
+    function schedule() {
+        clearTimeout(debounceTimer);
+        debounceTimer = setTimeout(runTest, 300);
+    }
+
+    function scheduleLogMatches() {
+        if (!logToggle.checked) return;
+        clearTimeout(logTimer);
+        logTimer = setTimeout(runLogMatches, LOG_MATCHES_DEBOUNCE_MS);
+    }
+
+    form.querySelectorAll('[data-test-field]').forEach((el) => {
+        const eventName = el.type === 'checkbox' ? 'change' : 'input';
+        el.addEventListener(eventName, schedule);
+        el.addEventListener(eventName, scheduleLogMatches);
+    });
+    Object.values(sample).forEach((el) => el.addEventListener('input', schedule));
+
+    logToggle.checked = Fenris.storage.flag(LOG_MATCHES_STORAGE_KEY);
+    logToggle.addEventListener('change', () => {
+        Fenris.storage.setFlag(LOG_MATCHES_STORAGE_KEY, logToggle.checked);
+        if (logToggle.checked) runLogMatches();
+        else clearLogMatches();
+    });
+    if (logToggle.checked) runLogMatches();
+})();
+</script>
+{% endblock %}

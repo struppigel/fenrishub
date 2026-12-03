@@ -8,4 +8,5 @@
 {% if username_filter %}<input type="hidden" name="u" value="{{ username_filter }}">{% endif %}
 {% if log_type_filter %}<input type="hidden" name="type" value="{{ log_type_filter }}">{% endif %}
 {% if search_query %}<input type="hidden" name="q" value="{{ search_query }}">{% endif %}
+{% if spam_only %}<input type="hidden" name="spam" value="1">{% endif %}
 {% if page_obj.number > 1 %}<input type="hidden" name="page" value="{{ page_obj.number }}">{% endif %}

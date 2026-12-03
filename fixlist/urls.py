@@ -106,6 +106,17 @@ from .views.log_type_rules import (
     test_log_type_api,
     toggle_log_type_rule_view,
 )
+from .views.spam_filter import (
+    add_spam_rule_view,
+    apply_spam_rules_view,
+    delete_spam_rule_view,
+    edit_spam_rule_view,
+    spam_rules_view,
+    spam_stats_view,
+    test_spam_rule_api,
+    test_spam_rule_logs_api,
+    toggle_spam_rule_view,
+)
 from .views.facts import edit_fact_rule_view, fact_add_view, fact_edit_view, facts_view
 from .views.rules import add_rule_view, edit_rule_view, rules_view, test_rule_api, test_rule_logs_api
 from .views.snippets import (
@@ -209,6 +220,15 @@ urlpatterns = [
     path('log-types/<int:pk>/delete/', delete_log_type_rule_view, name='delete_log_type_rule'),
     path('log-types/<int:pk>/toggle/', toggle_log_type_rule_view, name='toggle_log_type_rule'),
     path('api/log-types/test/', test_log_type_api, name='test_log_type_api'),
+    path('spam-rules/', spam_rules_view, name='spam_rules'),
+    path('spam-rules/add/', add_spam_rule_view, name='add_spam_rule'),
+    path('spam-rules/stats/', spam_stats_view, name='spam_stats'),
+    path('spam-rules/apply/', apply_spam_rules_view, name='apply_spam_rules'),
+    path('spam-rules/<int:pk>/edit/', edit_spam_rule_view, name='edit_spam_rule'),
+    path('spam-rules/<int:pk>/delete/', delete_spam_rule_view, name='delete_spam_rule'),
+    path('spam-rules/<int:pk>/toggle/', toggle_spam_rule_view, name='toggle_spam_rule'),
+    path('api/spam-rules/test/', test_spam_rule_api, name='test_spam_rule_api'),
+    path('api/spam-rules/test-logs/', test_spam_rule_logs_api, name='test_spam_rule_logs_api'),
     path('api/snippets/', snippets_api, name='snippets_api'),
     path('api/snippets/toggle-analyzer/', snippets_toggle_analyzer_api, name='snippets_toggle_analyzer_api'),
     path('api/speeches/', speeches_api, name='speeches_api'),

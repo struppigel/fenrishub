@@ -6,7 +6,7 @@ from django.urls import reverse
 
 from .. import trash
 from ..models import UploadedLog
-from ..permissions import user_can_delete_uploaded_log
+from ..permissions import user_can_delete_uploaded_log, user_can_restore_uploaded_log
 from ..upload_utils import (
     soft_delete_uploaded_log, restore_uploaded_log, execute_merge,
     resolve_ordered_logs_for_merge, schedule_analysis_stats_recalc,
@@ -14,10 +14,10 @@ from ..upload_utils import (
 from .utils import redirect_preserving_filters, _purge_old_trash, check_missing_ids
 
 
-def _check_unauthorized_uploads(request, logs, *, verb, target):
+def _check_unauthorized_uploads(request, logs, *, verb, target, allowed=user_can_delete_uploaded_log):
     """Return error redirect if user can't act on some logs; else None."""
     unauthorized = sorted(
-        log.upload_id for log in logs if not user_can_delete_uploaded_log(request.user, log)
+        log.upload_id for log in logs if not allowed(request.user, log)
     )
     if not unauthorized:
         return None
@@ -57,7 +57,7 @@ def restore_upload(user, uploaded_log) -> tuple[bool, str]:
     upload_id = uploaded_log.upload_id
     if uploaded_log.deleted_at is None:
         return False, f'Upload {upload_id} is not in trash.'
-    if not user_can_delete_uploaded_log(user, uploaded_log):
+    if not user_can_restore_uploaded_log(user, uploaded_log):
         return False, f'Only the assigned helper can restore {upload_id}.'
     restore_uploaded_log(uploaded_log)
     return True, f'Upload {upload_id} restored.'
@@ -153,8 +153,8 @@ def handle_restore_selected_action(request, selected_ids: list) -> HttpResponse:
     if resp := check_missing_ids(request, selected_ids, found_ids,
                                  item_label='upload', target='uploads_trash', in_trash=True):
         return resp
-    if resp := _check_unauthorized_uploads(request, selected_logs,
-                                           verb='restore', target='uploads_trash'):
+    if resp := _check_unauthorized_uploads(request, selected_logs, verb='restore', target='uploads_trash',
+                                           allowed=user_can_restore_uploaded_log):
         return resp
 
     for log in selected_logs:
@@ -302,6 +302,8 @@ def handle_copy_to_me_action(request, upload_id: str, action_scope_uploads) -> H
         content=uploaded_log.content,
         detected_encoding=uploaded_log.detected_encoding,
         created_by=uploaded_log.created_by,
+        uploaded_logged_in=True,  # a helper's own copy: never spam-filtered
+        spam_exempt=uploaded_log.spam_exempt,
         recipient_user=request.user,
         log_type=uploaded_log.log_type,
         is_incomplete=uploaded_log.is_incomplete,

@@ -15,6 +15,8 @@ from django.http import HttpResponse, JsonResponse
 from django.urls import reverse
 from django.db.models import Count, Q
 from django.db.models.functions import Substr
+from django.db import IntegrityError, transaction
+from django.utils import timezone
 from urllib.parse import urlencode
 
 from .. import trash
@@ -31,9 +33,11 @@ from ..case_correlations import (
     same_machine_logs, system_verdicts,
 )
 from ..machine_signals import KIND_COMPUTER, KIND_PROFILE, extract_signals, system_reason
-from ..models import LOG_TYPE_UNKNOWN, CorrelationCache, InfectionCaseLog, RuleTag, UploadedLog
+from ..models import LOG_TYPE_UNKNOWN, CorrelationCache, InfectionCaseLog, RuleTag, UploadedLog, detect_log_type
 from ..status_types import STATUS_PAINT
-from ..permissions import user_can_delete_uploaded_log, user_can_rename_uploaded_log
+from ..permissions import (
+    user_can_delete_uploaded_log, user_can_rename_uploaded_log, user_can_restore_uploaded_log,
+)
 from ..rule_sets import (
     counts_visible_to, is_rule_restricted, resolve_effective_rule_set_key, resolve_user_rule_set_key, rule_set_label,
 )
@@ -44,7 +48,7 @@ from ..username_merge import rename_logs
 from ..upload_utils import (
     execute_merge, schedule_analysis_stats_recalc, get_fresh_cached_analysis, schedule_cached_analysis_refresh,
 )
-from .. import centralbox_auto
+from .. import centralbox_auto, spam_filter
 from .centralbox import (
     add_hash_summary, add_self_link_context, page_correlation_context, page_hash_context,
     page_reverse_correlation_context,
@@ -118,16 +122,55 @@ def upload_log_view(request, helper_username=None):
                         get_client_ip(request),
                     )
                     content = content.replace('\x00', '')
-                created_log = UploadedLog.objects.create(
-                    forum_username=form.cleaned_data['forum_username'],
-                    original_filename=filename,
-                    content=content,
-                    recipient_user=recipient_user,
-                    detected_encoding=detected_encoding,
-                )
-                created_log.recalculate_log_type()
+                forum_username = form.cleaned_data['forum_username']
+
+                def create_log(**extra):
+                    return UploadedLog.objects.create(
+                        forum_username=forum_username,
+                        original_filename=filename,
+                        content=content,
+                        recipient_user=recipient_user,
+                        detected_encoding=detected_encoding,
+                        **extra,
+                    )
+
+                created_log = None
+                if request.user.is_authenticated:
+                    created_log = create_log(uploaded_logged_in=True)
+                    created_log.recalculate_log_type()
+                else:
+                    # Anonymous uploads go through the spam filter; a match is
+                    # saved straight into the trash (so no case auto-assignment
+                    # or stats row) and never analyzed. The uploader sees the
+                    # usual success either way.
+                    log_type = detect_log_type(content)
+                    spam_rule = spam_filter.match_rule(
+                        content=content, forum_username=forum_username,
+                        original_filename=filename, log_type=log_type,
+                    )
+                    if spam_rule is not None:
+                        try:
+                            # Its own transaction: should the rule be deleted
+                            # meanwhile, the foreign keys fail at the commit
+                            # and the upload is kept as a normal one.
+                            with transaction.atomic():
+                                created_log = create_log(
+                                    log_type=log_type, deleted_at=timezone.now(), is_spam=True, spam_rule=spam_rule,
+                                )
+                                spam_filter.record_hit(spam_rule, created_log, 'upload')
+                        except IntegrityError:
+                            logger.warning('Spam rule %s vanished while filtering an upload; kept it', spam_rule.pk)
+                            created_log = None
+                        else:
+                            logger.info(
+                                'Spam filter trashed upload %s (rule %s, ip=%s)',
+                                created_log.upload_id, spam_rule.pk, get_client_ip(request),
+                            )
+                    if created_log is None:
+                        created_log = create_log(log_type=log_type)
                 created_log.recalculate_scan_date()
-                schedule_analysis_stats_recalc(created_log)
+                if not created_log.is_spam:
+                    schedule_analysis_stats_recalc(created_log)
                 request.session['upload_success_id'] = created_log.upload_id
                 request.session['upload_success_filename'] = created_log.original_filename
                 request.session['upload_success_channel'] = recipient_user.username if recipient_user else 'general'
@@ -338,9 +381,13 @@ def _build_uploads_listing_context(request, *, deleted: bool) -> dict:
 
     uploads = (
         list_visible_uploads.filter(**deleted_filter)
-        .select_related('recipient_user', 'recipient_user__fenris_profile')
+        .select_related('recipient_user', 'recipient_user__fenris_profile', 'spam_rule')
         .defer('content')
     )
+    # Trash only: `spam=1` lists just the logs the spam filter trashed.
+    spam_only = deleted and request.GET.get('spam') == '1'
+    if spam_only:
+        uploads = uploads.filter(is_spam=True)
     if username_filter:
         uploads = uploads.filter(forum_username=username_filter)
     if log_type_filter:
@@ -363,12 +410,15 @@ def _build_uploads_listing_context(request, *, deleted: bool) -> dict:
     tags_by_upload = found_tags_by_upload([log.pk for log in page_obj.object_list], rule_set_key)
     for uploaded_log in page_obj.object_list:
         uploaded_log.rule_tags = tags_for_listing(tags_by_upload.get(uploaded_log.pk, []))
+        if deleted:
+            uploaded_log.can_restore = user_can_restore_uploaded_log(request.user, uploaded_log)
 
     pagination_params = non_empty_params(
         u=username_filter,
         channel=channel if channel != default_channel else None,
         type=log_type_filter,
         q=search_query,
+        spam='1' if spam_only else None,
     )
 
     all_usernames = (
@@ -389,12 +439,14 @@ def _build_uploads_listing_context(request, *, deleted: bool) -> dict:
         'log_type_filter': log_type_filter,
         'all_log_types': all_log_types,
         'search_query': search_query,
+        'spam_only': spam_only,
         'tag_unanalyzed_count': tag_unanalyzed_count,
         'pagination_query': urlencode(pagination_params),
         # A forum name in the list links to the list filtered by it (other filters but the search kept).
         'username_link_query': urlencode(non_empty_params(
             channel=channel if channel != default_channel else None,
             type=log_type_filter,
+            spam='1' if spam_only else None,
         )),
     }
 
@@ -840,7 +892,8 @@ def uploads_trash_view(request):
 
         if action == 'restore':
             upload_id = request.POST.get('upload_id', '').strip()
-            uploaded_log = get_object_or_404(action_scope_uploads, upload_id=upload_id, deleted_at__isnull=False)
+            # Any channel: restore_upload checks who may restore (moderators: spam too).
+            uploaded_log = get_object_or_404(UploadedLog, upload_id=upload_id, deleted_at__isnull=False)
             _flash(request, *restore_upload(request.user, uploaded_log))
             return redirect_preserving_filters(request, 'uploads_trash')
 

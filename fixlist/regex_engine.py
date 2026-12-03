@@ -25,20 +25,24 @@ def _case(pattern: str, ignore_case: bool) -> str:
     return f'(?i){pattern}' if ignore_case else pattern
 
 
-def compile(pattern: str, *, ignore_case: bool = False, fallback: bool = True):  # noqa: A001 - mirrors re.compile
+def compile(pattern: str, *, ignore_case: bool = False, multiline: bool = False,  # noqa: A001 - mirrors re.compile
+            fallback: bool = True):
     """The compiled pattern, preferring re2; None when it cannot be compiled.
 
     With re2 installed a pattern re2 refuses is compiled with stdlib `re` only
     when `fallback` is true. Without re2, stdlib `re` is always used.
+    `multiline` makes ^ and $ match at each line. Flags go to stdlib `re` as
+    flags, not as a prefix: it refuses inline global flags after the start.
     """
     if _re2 is not None:
         try:
-            return _re2.compile(_case(pattern, ignore_case))
+            return _re2.compile(_case(f'(?m){pattern}' if multiline else pattern, ignore_case))
         except Exception:
             if not fallback:
                 return None
+    flags = (re.IGNORECASE if ignore_case else 0) | (re.MULTILINE if multiline else 0)
     try:
-        return re.compile(pattern, re.IGNORECASE if ignore_case else 0)
+        return re.compile(pattern, flags)
     except re.error:
         return None
 

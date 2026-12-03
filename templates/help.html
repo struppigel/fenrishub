@@ -85,6 +85,7 @@
             <li><a href="#uploads">Uploads</a>
                 <ul>
                     <li><a href="#hash-verdicts">Hash verdicts (centralbox)</a></li>
+                    <li><a href="#spam-filter">Spam filter</a></li>
                 </ul>
             </li>
             <li><a href="#analyze">Analyze</a>
@@ -189,6 +190,11 @@
     <p>When a file (or a Run value, service, task or installed program) also shows up in another log of one of your cases with this log (or, if the log is in none of your cases, in another log of the same forum user), its lines get an <strong>&#9432;</strong> icon, coloured by the worst finding in the other logs: red for a malicious centralbox verdict or a B detection, orange for a PUP or a strong Spor flag. Click it to open the info box: the file's hashes with their centralbox results and lookup buttons, detections and fixlist results, what Spor and FRST Search say about the file, and its activity, with each row linking to its line. Related entries such as the host program, other files in the same folder or events at the same time are listed too, but only for information: they never colour the icon. A Spor log also links its own lines about the same file; on its log page every line whose file has a hash in the FILES section gets the icon, so the hash can be looked up without hovering. The legend's <strong>correlated</strong> filter shows only these lines, an FRST line whose file is malicious in another log of the case gets a <strong>suggested B</strong> chip, and the <strong>related logs</strong> tab on a log page lists the logs used and other logs that probably come from the same machine.</p>
 
     <img src="{% static 'images/help/17-correlation-info-box.png' %}" alt="Correlation info box with centralbox verdicts" loading="lazy">
+
+    <h3 id="spam-filter">Spam filter</h3>
+    <p>Moderators keep a list of spam rules (profile menu - <strong>spam filter</strong>). An upload by a visitor who is not logged in that matches an enabled rule goes straight to the trash and is not analyzed. The uploader sees the usual success message. A rule can set a regex for the content, the forum username, the filename and the detected log type, plus a range for the content length. A rule matches only when every condition it sets holds. Uploads by logged-in users are never filtered.</p>
+
+    <p>In the trash, these logs are marked <strong>spam</strong> with the rule's name, and the <strong>spam filter only</strong> filter lists just them. Restoring one removes the mark, analyzes the log and counts it as a false positive of the rule. <strong>apply to existing</strong> lists the live logs the enabled rules match, so you can move them to the trash as well. Logs that were restored from the trash are never listed there again, and logs uploaded before the spam filter existed are listed unchecked, since they may come from a helper. Moderators can restore spam from any channel. The <strong>statistics</strong> tab shows what each rule caught over time and how often a caught log was restored.</p>
 
     <h2 id="analyze">Analyze</h2>
     <p>This is the heart of the log analysis and Fixlist creation and the original purpose of Fenris. On the left side you see the log. Each line will be categorized into one of 10 verdicts, which have their own color. The legend on the bottom explains the colors and the shorthand for each verdict category. If you click on the legend, the log lines will be filtered to show or not show lines of that category.</p>

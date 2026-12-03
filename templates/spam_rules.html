@@ -1,0 +1,114 @@
+{% extends 'base.html' %}
+
+{% block title %}Spam Filter - Fenris{% endblock %}
+
+{% block page_context_label %}spam filter{% endblock %}
+
+{% block extra_css %}
+<style>
+    .spr-toolbar {
+        display: flex;
+        gap: 8px;
+        align-items: center;
+        margin: 10px 0;
+    }
+    .spr-pattern {
+        font-family: Consolas, 'Liberation Mono', Menlo, monospace;
+        color: var(--la-text-neutral);
+        word-break: break-all;
+    }
+    .spr-condition + .spr-condition {
+        margin-top: 2px;
+    }
+    .spr-condition-label {
+        color: var(--la-text-muted);
+        margin-right: 4px;
+    }
+    .data-table tbody tr.disabled {
+        opacity: 0.5;
+    }
+    .spr-actions {
+        display: flex;
+        align-items: center;
+        gap: 4px;
+        white-space: nowrap;
+    }
+    .spr-actions form {
+        margin: 0;
+        display: flex;
+    }
+    .spr-actions button {
+        padding: 3px 7px;
+        font-size: 11px;
+        line-height: 1.2;
+    }
+</style>
+{% endblock %}
+
+{% block content %}
+<nav class="panel-tabs" aria-label="spam filter">
+    <a class="panel-tab tab-active" href="{% url 'spam_rules' %}" aria-current="page">rules</a>
+    <a class="panel-tab" href="{% url 'spam_stats' %}">statistics</a>
+</nav>
+<div class="divider"></div>
+
+<div class="spr-toolbar">
+    <a href="{% url 'add_spam_rule' %}"><button type="button">+ add rule</button></a>
+    <a href="{% url 'apply_spam_rules' %}" title="preview the live logs the enabled rules match and trash them"><button type="button">apply to existing</button></a>
+    <a href="{% url 'uploads_trash' %}?channel=all&amp;spam=1"><button type="button">spam in the trash</button></a>
+    <form method="get" class="search-filter-form" style="margin: 0;">
+        <input type="text" name="q" value="{{ search_q }}" class="search-filter-input" placeholder="search name, notes or regex">
+        <button type="submit">search</button>
+        {% if search_q %}<a href="{% url 'spam_rules' %}" class="search-filter-clear">clear</a>{% endif %}
+    </form>
+</div>
+
+{% if rules %}
+<div class="muted" style="margin-bottom: 8px;">{{ page_obj.paginator.count }} rule{{ page_obj.paginator.count|pluralize }}{% if page_obj.paginator.num_pages > 1 %} &middot; page {{ page_obj.number }} of {{ page_obj.paginator.num_pages }}{% endif %}</div>
+<table class="data-table">
+    <thead>
+        <tr>
+            <th>rule name</th>
+            <th>conditions</th>
+            <th class="num">hits</th>
+            <th class="num">restored</th>
+            <th>last hit</th>
+            <th>actions</th>
+        </tr>
+    </thead>
+    <tbody>
+        {% for rule in rules %}
+        <tr{% if not rule.is_enabled %} class="disabled"{% endif %}>
+            <td>{{ rule.name }}{% if not rule.is_enabled %} <span class="muted">(disabled)</span>{% endif %}{% if rule.notes %}<div class="muted">{{ rule.notes|truncatechars:120 }}</div>{% endif %}</td>
+            <td>
+                {% for label, pattern in rule.conditions %}
+                <div class="spr-condition"><span class="spr-condition-label">{{ label }}:</span><span class="spr-pattern">{{ pattern }}</span></div>
+                {% endfor %}
+                {% if rule.length_label %}<div class="spr-condition"><span class="spr-condition-label">{{ rule.length_label }}</span></div>{% endif %}
+                {% if not rule.ignore_case %}<div class="spr-condition muted">case-sensitive</div>{% endif %}
+            </td>
+            <td class="num">{{ rule.hit_total }}</td>
+            <td class="num">{{ rule.restored_total }}</td>
+            <td>{% if rule.last_hit_at %}{{ rule.last_hit_at|date:"Y-m-d H:i" }}{% else %}<span class="muted">never</span>{% endif %}</td>
+            <td>
+                <div class="spr-actions">
+                    <a href="{% url 'edit_spam_rule' rule.pk %}"><button type="button">edit</button></a>
+                    <form method="post" action="{% url 'toggle_spam_rule' rule.pk %}">
+                        {% csrf_token %}
+                        <button type="submit">{% if rule.is_enabled %}disable{% else %}enable{% endif %}</button>
+                    </form>
+                    <form method="post" action="{% url 'delete_spam_rule' rule.pk %}" onsubmit="return confirm('Delete this spam rule? Its statistics are kept.');">
+                        {% csrf_token %}
+                        <button type="submit" class="delete-btn">delete</button>
+                    </form>
+                </div>
+            </td>
+        </tr>
+        {% endfor %}
+    </tbody>
+</table>
+{% include "partials/pagination.html" %}
+{% else %}
+<p class="muted">No spam rules yet.</p>
+{% endif %}
+{% endblock %}

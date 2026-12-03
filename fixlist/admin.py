@@ -51,6 +51,8 @@ from .models import (
     LogTypeDetectionRule,
     ParsedFilepathExclusion,
     SiteConfig,
+    SpamFilterHit,
+    SpamFilterRule,
     Speech,
     UploadedLog,
     UserProfile,
@@ -951,12 +953,12 @@ class SpeechAdmin(admin.ModelAdmin):
 @admin.register(UploadedLog)
 class UploadedLogAdmin(admin.ModelAdmin):
     list_display = ('upload_id', 'forum_username', 'log_type', 'is_incomplete', 'is_protected', 'created_by', 'recipient_user', 'created_at')
-    list_filter = ('log_type', 'is_incomplete', 'is_protected', 'created_at')
+    list_filter = ('log_type', 'is_incomplete', 'is_protected', 'is_spam', 'created_at')
     search_fields = ('upload_id', 'forum_username', 'original_filename')
     readonly_fields = ('upload_id', 'content_hash', 'detected_encoding', 'created_at', 'updated_at')
     fieldsets = (
         (None, {
-            'fields': ('upload_id', 'forum_username', 'original_filename', 'log_type', 'is_incomplete', 'is_protected', 'created_by', 'recipient_user'),
+            'fields': ('upload_id', 'forum_username', 'original_filename', 'log_type', 'is_incomplete', 'is_protected', 'is_spam', 'spam_rule', 'created_by', 'recipient_user'),
         }),
         ('Content', {
             'fields': ('content', 'content_hash', 'detected_encoding'),
@@ -1081,6 +1083,32 @@ class LogTypeDetectionRuleAdmin(admin.ModelAdmin):
         if not change and not obj.created_by_id:
             obj.created_by = request.user
         super().save_model(request, obj, form, change)
+
+
+@admin.register(SpamFilterRule)
+class SpamFilterRuleAdmin(admin.ModelAdmin):
+    list_display = ('name', 'is_enabled', 'min_content_length', 'max_content_length', 'ignore_case', 'updated_at')
+    list_filter = ('is_enabled', 'ignore_case')
+    search_fields = ('name', 'notes', 'content_pattern', 'username_pattern', 'filename_pattern', 'log_type_pattern')
+    readonly_fields = ('created_at', 'updated_at', 'created_by')
+
+    def save_model(self, request, obj, form, change):
+        if not change and not obj.created_by_id:
+            obj.created_by = request.user
+        super().save_model(request, obj, form, change)
+
+
+@admin.register(SpamFilterHit)
+class SpamFilterHitAdmin(admin.ModelAdmin):
+    list_display = ('created_at', 'rule_name', 'upload_id_text', 'source', 'forum_username', 'log_type', 'content_length', 'restored_at')
+    list_filter = ('source', 'log_type', 'created_at')
+    search_fields = ('rule_name', 'upload_id_text', 'forum_username', 'original_filename')
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
 
 
 class InfectionCaseLogInline(admin.TabularInline):

@@ -116,8 +116,11 @@ def compile_pattern(pattern):
     return compiled
 
 
-def pattern_error(pattern, label='Regex'):
-    """Return why a tag regex cannot be stored, or None if it is fine."""
+def pattern_error(pattern, label='Regex', subject='rule'):
+    """Return why a tag regex cannot be stored, or None if it is fine.
+
+    `subject` names what a pattern matching empty text would match all of.
+    """
     if not pattern:
         return None
     if len(pattern) > PATTERN_MAX_LENGTH:
@@ -136,7 +139,7 @@ def pattern_error(pattern, label='Regex'):
     if compiled is None:
         return f'Invalid {label.lower()}.'
     if compiled.search(''):
-        return f'{label} matches empty text, so it would match every rule.'
+        return f'{label} matches empty text, so it would match every {subject}.'
     return None
 
 
