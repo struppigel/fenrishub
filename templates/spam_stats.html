@@ -69,6 +69,21 @@
         width: 100% !important;
         height: 100% !important;
     }
+    .sps-excerpt {
+        margin: 0;
+        max-height: 160px;
+        overflow: auto;
+        white-space: pre-wrap;
+        word-break: break-all;
+        font-size: 11px;
+        color: var(--la-text-neutral);
+        background: var(--la-bg-1);
+        border: 1px solid var(--la-border-muted);
+        padding: 4px 6px;
+    }
+    .sps-recent td:last-child {
+        width: 55%;
+    }
     .sps-grid {
         display: grid;
         grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
@@ -143,6 +158,37 @@
             {% endfor %}
         </tbody>
     </table>
+</div>
+
+<div class="sps-section">
+    <h3>latest {{ spam.recent|length }} caught logs</h3>
+    <table class="data-table sps-recent">
+        <thead>
+            <tr>
+                <th>caught</th>
+                <th>rule</th>
+                <th>upload</th>
+                <th>forum username</th>
+                <th>log type</th>
+                <th class="num">length</th>
+                <th>content</th>
+            </tr>
+        </thead>
+        <tbody>
+            {% for hit in spam.recent %}
+            <tr>
+                <td>{{ hit.created_at|date:"Y-m-d H:i" }}{% if hit.restored_at %}<div class="muted">restored</div>{% endif %}</td>
+                <td>{{ hit.rule_label }}</td>
+                <td>{% if hit.log_exists %}<a href="{% url 'view_uploaded_log' hit.upload_id_text %}" target="_blank" rel="noopener">{{ hit.upload_id_text }}</a>{% else %}<span class="muted" title="purged from the trash">{{ hit.upload_id_text }}</span>{% endif %}</td>
+                <td>{{ hit.forum_username }}</td>
+                <td>{{ hit.log_type }}</td>
+                <td class="num">{{ hit.content_length }}</td>
+                <td>{% if hit.content_excerpt %}<pre class="sps-excerpt">{{ hit.content_excerpt }}{% if hit.truncated %}&hellip;{% endif %}</pre>{% else %}<span class="muted">not recorded</span>{% endif %}</td>
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+    <div class="muted">The first {{ excerpt_chars }} characters of each log are kept, also after the log is purged from the trash.</div>
 </div>
 
 <div class="sps-section sps-grid">

@@ -248,6 +248,9 @@ class SiteConfig(models.Model):
     # Lease of the one thread that works through CentralboxAutoQueue (see
     # centralbox_auto.py), shared by every worker. Clear it to let a new one start.
     centralbox_auto_drainer_until = models.DateTimeField(null=True, blank=True)
+    # Lease of the spam filter's "apply to existing" run (spam_filter.py), shared
+    # by every worker so only one runs at a time.
+    spam_apply_until = models.DateTimeField(null=True, blank=True)
     # Bumped whenever the analyzer's in-memory rule buckets are invalidated, so
     # every worker process (not just the one that saved the rule) reloads them.
     # See analyzer.invalidate_rule_buckets_cache.
@@ -1681,8 +1684,9 @@ class SpamFilterRule(models.Model):
     """A moderator's rule that trashes anonymous uploads as spam (see spam_filter.py).
 
     Every condition that is set must hold: each non-empty pattern must be found
-    in its field, and the content length must lie within the bounds that are
-    set (both inclusive).
+    in its field, the detected log type must be one of `log_types` when any are
+    chosen, and the content length must lie within the bounds that are set
+    (both inclusive).
     """
 
     # (pattern field, UploadedLog field it is matched against, label)
@@ -1690,7 +1694,6 @@ class SpamFilterRule(models.Model):
         ('content_pattern', 'content', 'content'),
         ('username_pattern', 'forum_username', 'forum username'),
         ('filename_pattern', 'original_filename', 'filename'),
-        ('log_type_pattern', 'log_type', 'log type'),
     )
 
     name = models.CharField(max_length=120)
@@ -1698,7 +1701,8 @@ class SpamFilterRule(models.Model):
     content_pattern = models.TextField(blank=True, default='')
     username_pattern = models.TextField(blank=True, default='')
     filename_pattern = models.TextField(blank=True, default='')
-    log_type_pattern = models.TextField(blank=True, default='')
+    # Detected log types (names as UploadedLog.log_type); empty: any type.
+    log_types = models.JSONField(default=list, blank=True)
     min_content_length = models.PositiveIntegerField(null=True, blank=True, default=None)
     max_content_length = models.PositiveIntegerField(null=True, blank=True, default=None)
     ignore_case = models.BooleanField(default=True)
@@ -1726,6 +1730,15 @@ class SpamFilterRule(models.Model):
     def has_length_bounds(self) -> bool:
         return self.min_content_length is not None or self.max_content_length is not None
 
+    def has_conditions(self) -> bool:
+        return bool(self.patterns() or self.log_types or self.has_length_bounds())
+
+    @staticmethod
+    def log_type_choices() -> list:
+        """The log types a rule can pick: Unknown (text no detection rule
+        recognizes) first, then every known type."""
+        return [LOG_TYPE_UNKNOWN, *known_log_type_names()]
+
     def length_label(self) -> str:
         """'length 0-200', 'length >= 5000' or '' when no bound is set."""
         low, high = self.min_content_length, self.max_content_length
@@ -1749,12 +1762,20 @@ class SpamFilterRule(models.Model):
                 message = pattern_error(value, label=f'{label.capitalize()} regex', subject='upload')
                 if message:
                     errors[attr] = message
+        log_types = self.log_types if isinstance(self.log_types, list) else []
+        self.log_types = list(dict.fromkeys(str(name) for name in log_types))
+        choices = set(self.log_type_choices())
+        unknown = [name for name in self.log_types if name not in choices]
+        if unknown:
+            errors['log_types'] = f'Not a known log type: {", ".join(unknown)}.'
         low, high = self.min_content_length, self.max_content_length
         if low is not None and high is not None and low > high:
             errors['max_content_length'] = 'Maximum length must not be smaller than the minimum length.'
         if not errors and not self.patterns():
+            # A log type narrows a rule but cannot be one on its own: it would
+            # trash every anonymous upload of that type.
             if not self.has_length_bounds():
-                errors['content_pattern'] = 'Set at least one regex or a content length bound.'
+                errors['content_pattern'] = 'Set at least one regex or a content length bound; a log type alone is not enough.'
             elif high is None and not low:
                 errors['min_content_length'] = (
                     'A minimum length of 0 alone matches every upload; set a maximum, a larger minimum or a regex.'
@@ -1769,6 +1790,8 @@ class SpamFilterHit(models.Model):
 
     SOURCE_UPLOAD = 'upload'
     SOURCE_RETROACTIVE = 'retroactive'
+    # The start of the log kept with the hit, for the statistics page.
+    EXCERPT_CHARS = 1000
     SOURCE_CHOICES = [
         (SOURCE_UPLOAD, 'At upload'),
         (SOURCE_RETROACTIVE, 'Applied to existing'),
@@ -1787,6 +1810,7 @@ class SpamFilterHit(models.Model):
     original_filename = models.CharField(max_length=255, blank=True, default='')
     log_type = models.CharField(max_length=32, blank=True, default='')
     content_length = models.PositiveIntegerField(default=0)
+    content_excerpt = models.TextField(blank=True, default='')
     created_at = models.DateTimeField(auto_now_add=True, db_index=True)
     restored_at = models.DateTimeField(null=True, blank=True, default=None)
 

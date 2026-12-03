@@ -1089,7 +1089,7 @@ class LogTypeDetectionRuleAdmin(admin.ModelAdmin):
 class SpamFilterRuleAdmin(admin.ModelAdmin):
     list_display = ('name', 'is_enabled', 'min_content_length', 'max_content_length', 'ignore_case', 'updated_at')
     list_filter = ('is_enabled', 'ignore_case')
-    search_fields = ('name', 'notes', 'content_pattern', 'username_pattern', 'filename_pattern', 'log_type_pattern')
+    search_fields = ('name', 'notes', 'content_pattern', 'username_pattern', 'filename_pattern')
     readonly_fields = ('created_at', 'updated_at', 'created_by')
 
     def save_model(self, request, obj, form, change):

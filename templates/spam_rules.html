@@ -54,7 +54,10 @@
 
 <div class="spr-toolbar">
     <a href="{% url 'add_spam_rule' %}"><button type="button">+ add rule</button></a>
-    <a href="{% url 'apply_spam_rules' %}" title="preview the live logs the enabled rules match and trash them"><button type="button">apply to existing</button></a>
+    <form method="post" action="{% url 'apply_spam_rules' %}" style="margin: 0;" onsubmit="return confirm('Move every live log the enabled rules match to the trash as spam?');">
+        {% csrf_token %}
+        <button type="submit" title="move every live log the enabled rules match to the trash, in the background">apply to existing</button>
+    </form>
     <a href="{% url 'uploads_trash' %}?channel=all&amp;spam=1"><button type="button">spam in the trash</button></a>
     <form method="get" class="search-filter-form" style="margin: 0;">
         <input type="text" name="q" value="{{ search_q }}" class="search-filter-input" placeholder="search name, notes or regex">

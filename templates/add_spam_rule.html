@@ -39,6 +39,15 @@
         color: var(--la-text-neutral);
         margin-top: 4px;
     }
+    .spr-log-types {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 4px 12px;
+    }
+    .spr-log-types .checkbox-label {
+        min-width: 0;
+        overflow-wrap: anywhere;
+    }
     .spr-length-row {
         display: flex;
         gap: 8px;
@@ -106,9 +115,19 @@
             <div class="form-group">
                 <label for="spr_{{ field.attr }}">{{ field.label }} regex</label>
                 <textarea id="spr_{{ field.attr }}" name="{{ field.attr }}" class="spr-regex" spellcheck="false" data-test-field="{{ field.attr }}">{{ field.value }}</textarea>
-                {% if field.attr == 'log_type_pattern' %}<div class="spr-hint">The detected log type, e.g. <code>^Unknown$</code> for text no log type rule recognizes.</div>{% endif %}
             </div>
             {% endfor %}
+
+            <div class="form-group">
+                <label>log type (any when none is checked)</label>
+                <div class="spr-log-types">
+                    {% for name in log_type_choices %}
+                    <label class="checkbox-label"><input type="checkbox" name="log_types" value="{{ name }}" data-test-list="log_types"{% if name in form.log_types %} checked{% endif %}>{{ name }}</label>
+                    {% endfor %}
+                </div>
+                {% if stale_log_types %}<div class="regex-warning" style="margin-top: 6px;">No longer a known log type, dropped when saved: {{ stale_log_types|join:", " }}</div>{% endif %}
+                <div class="spr-hint">The type Fenris detects for the upload; Unknown is text no log type rule recognizes.</div>
+            </div>
 
             <div class="form-group">
                 <label>content length (characters, both bounds inclusive)</label>
@@ -227,6 +246,10 @@
         form.querySelectorAll('[data-test-field]').forEach((el) => {
             payload[el.dataset.testField] = el.type === 'checkbox' ? el.checked : el.value;
         });
+        form.querySelectorAll('[data-test-list]').forEach((el) => {
+            const list = payload[el.dataset.testList] || (payload[el.dataset.testList] = []);
+            if (el.checked) list.push(el.value);
+        });
         return payload;
     }
 
@@ -303,7 +326,6 @@
             if (match.protected) notes.push('protected, never trashed');
             if (match.restored) notes.push('restored before, never trashed again');
             if (match.from_helper) notes.push('from a logged-in helper, never trashed');
-            if (match.uploader_unknown) notes.push("uploaded before the spam filter, may be a helper's");
             cell(row, notes.join('; ')).className = 'muted';
             logRows.appendChild(row);
         });
@@ -339,7 +361,7 @@
         logTimer = setTimeout(runLogMatches, LOG_MATCHES_DEBOUNCE_MS);
     }
 
-    form.querySelectorAll('[data-test-field]').forEach((el) => {
+    form.querySelectorAll('[data-test-field], [data-test-list]').forEach((el) => {
         const eventName = el.type === 'checkbox' ? 'change' : 'input';
         el.addEventListener(eventName, schedule);
         el.addEventListener(eventName, scheduleLogMatches);

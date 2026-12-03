@@ -13,6 +13,8 @@ from ..models import SpamFilterHit, SpamFilterRule, UploadedLogStat
 from .statistics import TRUNC_BY_GRANULARITY, _as_local_date, _bucket_label, _percent
 
 TOP_N = 20
+# The newest caught logs listed with the start of their content.
+RECENT_N = 20
 # Rules with their own line in the chart; the rest share "other".
 CHART_RULES_TOP_N = 5
 OTHER_LABEL = 'other rules'
@@ -118,6 +120,24 @@ def _length_buckets(qs):
     ]
 
 
+def _recent(qs, names):
+    """The newest RECENT_N hits, with the start of their log's content."""
+    rows = qs.order_by('-created_at', '-id').values(
+        'created_at', 'rule_id', 'rule_name', 'upload_id', 'upload_id_text', 'forum_username', 'log_type',
+        'content_length', 'content_excerpt', 'restored_at',
+    )[:RECENT_N]
+    return [
+        dict(
+            row,
+            rule_label=_rule_label(row['rule_id'], row['rule_name'], names),
+            # The log is still there (in the trash, or restored) until it is purged.
+            log_exists=row['upload_id'] is not None,
+            truncated=row['content_length'] > len(row['content_excerpt']),
+        )
+        for row in rows
+    ]
+
+
 def spam_stats(start_dt, end_dt, axis, granularity, tz):
     """Everything the spam statistics page shows, as one dict."""
     qs = SpamFilterHit.objects.filter(created_at__range=(start_dt, end_dt))
@@ -148,4 +168,5 @@ def spam_stats(start_dt, end_dt, axis, granularity, tz):
         'filenames': _top(qs, 'original_filename'),
         'log_types': _top(qs, 'log_type'),
         'lengths': _length_buckets(qs),
+        'recent': _recent(qs, names),
     }

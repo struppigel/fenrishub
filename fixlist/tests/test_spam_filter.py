@@ -14,7 +14,7 @@ from django.utils import timezone
 
 from fixlist import regex_engine, spam_filter
 from fixlist.models import (
-    InfectionCase, InfectionCaseLog, SpamFilterHit, SpamFilterRule, UploadedLog, UploadedLogStat,
+    InfectionCase, InfectionCaseLog, SiteConfig, SpamFilterHit, SpamFilterRule, UploadedLog, UploadedLogStat,
     update_uploaded_log_stat_snapshot,
 )
 from fixlist.upload_utils import restore_uploaded_log
@@ -82,7 +82,7 @@ class SpamFilterMatchingTests(TestCase):
         )
 
     def test_all_set_conditions_must_hold(self):
-        rule = _rule(content_pattern='casino', log_type_pattern='^Unknown$')
+        rule = _rule(content_pattern='casino', log_types=['Unknown'])
         self.assertEqual(self._match(), rule)
         self.assertIsNone(self._match(log_type='FRST'))
         self.assertIsNone(self._match(content='a normal log'))
@@ -158,6 +158,13 @@ class SpamFilterUploadTests(TestCase):
         self.assertEqual(hit.forum_username, 'spammer')
         self.assertEqual(hit.original_filename, 'pasted.txt')
         self.assertEqual(hit.content_length, len(SPAM_TEXT))
+        self.assertEqual(hit.content_excerpt, SPAM_TEXT)
+
+    def test_excerpt_is_capped(self):
+        _upload(self.client, text='casino ' + 'x' * 3000)
+        hit = SpamFilterHit.objects.get()
+        self.assertEqual(len(hit.content_excerpt), SpamFilterHit.EXCERPT_CHARS)
+        self.assertEqual(hit.content_length, 3007)
 
     def test_success_page_looks_the_same(self):
         _upload(self.client, text='a normal log line')
@@ -296,7 +303,7 @@ class SpamFilterUploadTests(TestCase):
 
 
 class SpamRulePagesPermissionTests(TestCase):
-    URL_NAMES = ['spam_rules', 'add_spam_rule', 'spam_stats', 'apply_spam_rules']
+    URL_NAMES = ['spam_rules', 'add_spam_rule', 'spam_stats']
 
     def test_anonymous_redirected_to_login(self):
         for name in self.URL_NAMES:
@@ -309,6 +316,7 @@ class SpamRulePagesPermissionTests(TestCase):
             self.assertEqual(self.client.get(reverse(name)).status_code, 403, name)
         rule = _rule(content_pattern='casino')
         self.assertEqual(self.client.post(reverse('delete_spam_rule', args=[rule.pk])).status_code, 403)
+        self.assertEqual(self.client.post(reverse('apply_spam_rules')).status_code, 403)
 
     def test_moderator_can_view(self):
         _make_moderator()
@@ -326,17 +334,72 @@ class SpamRuleCrudTests(TestCase):
     def test_create_rule(self):
         response = self.client.post(reverse('add_spam_rule'), {
             'name': 'short junk',
-            'log_type_pattern': '^Unknown$',
+            'log_types': ['Unknown', 'FRST'],
             'max_content_length': '200',
             'ignore_case': 'on',
             'is_enabled': 'on',
         })
         self.assertRedirects(response, reverse('spam_rules'))
         rule = SpamFilterRule.objects.get()
-        self.assertEqual(rule.log_type_pattern, '^Unknown$')
+        self.assertEqual(rule.log_types, ['Unknown', 'FRST'])
         self.assertIsNone(rule.min_content_length)
         self.assertEqual(rule.max_content_length, 200)
         self.assertEqual(rule.created_by, self.moderator)
+
+    def test_new_rule_form_checks_unknown(self):
+        response = self.client.get(reverse('add_spam_rule'))
+        self.assertEqual(response.context['form']['log_types'], ['Unknown'])
+        self.assertContains(response, 'value="Unknown" data-test-list="log_types" checked')
+        self.assertNotContains(response, 'value="FRST" data-test-list="log_types" checked')
+
+    def test_unknown_log_type_is_rejected(self):
+        response = self.client.post(reverse('add_spam_rule'), {'name': 'x', 'log_types': ['NoSuchType']})
+        self.assertEqual(response.status_code, 200)
+        self.assertFalse(SpamFilterRule.objects.exists())
+
+    def test_form_offers_log_types_and_warns_about_stale_ones(self):
+        rule = _rule(content_pattern='casino')
+        SpamFilterRule.objects.filter(pk=rule.pk).update(log_types=['Unknown', 'GoneType'])
+        response = self.client.get(reverse('edit_spam_rule', args=[rule.pk]))
+        self.assertIn('Unknown', response.context['log_type_choices'])
+        self.assertIn('FRST', response.context['log_type_choices'])
+        self.assertNotIn('GoneType', response.context['log_type_choices'])
+        self.assertEqual(response.context['stale_log_types'], ['GoneType'])
+        self.assertContains(response, 'value="Unknown" data-test-list="log_types" checked')
+
+    def test_log_type_alone_is_not_a_rule(self):
+        with self.assertRaises(ValidationError):
+            SpamFilterRule(name='x', log_types=['Unknown']).full_clean()
+        response = self.client.post(reverse('add_spam_rule'), {'name': 'x', 'log_types': ['Unknown']})
+        self.assertEqual(response.status_code, 200)
+        self.assertFalse(SpamFilterRule.objects.exists())
+        data = self._test(content='hello', log_types=['Unknown'])
+        self.assertFalse(data['matches'])
+        self.assertIn('rule', data['errors'])
+
+    def test_log_type_narrows_a_regex(self):
+        SpamFilterRule(name='x', content_pattern='hello', log_types=['Unknown']).full_clean()
+        data = self._test(content='hello', content_pattern='hello', log_types=['Unknown'])
+        self.assertTrue(data['matches'])
+        self.assertEqual(data['fields'][-1], {'label': 'log type', 'matches': True})
+        data = self._test(content='hello', content_pattern='hello', log_types=['FRST'])
+        self.assertFalse(data['matches'])
+
+    def test_saving_without_a_stale_log_type_is_refused(self):
+        rule = _rule(content_pattern='casino')
+        SpamFilterRule.objects.filter(pk=rule.pk).update(log_types=['GoneType'])
+        response = self.client.post(reverse('edit_spam_rule', args=[rule.pk]), {
+            'name': 'casino', 'content_pattern': 'casino', 'notes': 'edited', 'is_enabled': 'on',
+        })
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, 'GoneType no longer exists')
+        rule.refresh_from_db()
+        self.assertEqual((rule.log_types, rule.notes), (['GoneType'], ''))
+        self.client.post(reverse('edit_spam_rule', args=[rule.pk]), {
+            'name': 'casino', 'content_pattern': 'casino', 'log_types': ['Unknown'], 'is_enabled': 'on',
+        })
+        rule.refresh_from_db()
+        self.assertEqual(rule.log_types, ['Unknown'])
 
     def test_create_rule_without_conditions_fails(self):
         response = self.client.post(reverse('add_spam_rule'), {'name': 'nothing', 'is_enabled': 'on'})
@@ -432,7 +495,6 @@ class SpamRuleLogsPreviewTests(TestCase):
         self.assertTrue(by_id[self.trashed.upload_id]['trashed'])
         self.assertFalse(by_id[self.spam.upload_id]['trashed'])
         self.assertTrue(by_id[helpers.upload_id]['from_helper'])
-        self.assertFalse(by_id[self.spam.upload_id]['uploader_unknown'])
         self.assertEqual(
             (by_id[self.spam.upload_id]['protected'], by_id[self.spam.upload_id]['restored']), (False, False),
         )
@@ -471,6 +533,7 @@ class SpamRuleLogsPreviewTests(TestCase):
 
 class ApplySpamRulesTests(TestCase):
     def setUp(self):
+        cache.clear()
         _make_moderator()
         self.client.login(username='mod', password='pw')
         self.rule = _rule(content_pattern='casino')
@@ -484,83 +547,114 @@ class ApplySpamRulesTests(TestCase):
         )
         self.clean = UploadedLog.objects.create(forum_username='e', original_filename='e.txt', content='normal')
 
-    def test_preview_lists_live_unprotected_matches(self):
-        response = self.client.get(reverse('apply_spam_rules'))
-        listed = {log.upload_id: log.matched_rule for log in response.context['logs']}
-        self.assertEqual(listed, {self.spam.upload_id: self.rule, self.other_spam.upload_id: self.rule})
-        self.assertEqual(response.context['total'], 2)
+    def _apply(self):
+        return self.client.post(reverse('apply_spam_rules'))
 
-    def test_preview_applies_all_enabled_rules(self):
+    def test_trashes_all_live_unprotected_matches(self):
+        response = self._apply()
+        self.assertRedirects(response, reverse('spam_rules'))
+        for log in (self.spam, self.other_spam, self.protected, self.trashed, self.clean):
+            log.refresh_from_db()
+        for log in (self.spam, self.other_spam):
+            self.assertIsNotNone(log.deleted_at)
+            self.assertTrue(log.is_spam)
+            self.assertEqual(log.spam_rule, self.rule)
+        self.assertIsNone(self.protected.deleted_at)
+        self.assertFalse(self.trashed.is_spam)
+        self.assertIsNone(self.clean.deleted_at)
+        hit = SpamFilterHit.objects.get(upload=self.spam)
+        self.assertEqual(hit.source, SpamFilterHit.SOURCE_RETROACTIVE)
+        self.assertEqual(hit.content_length, len(SPAM_TEXT))
+        self.assertEqual(hit.content_excerpt, SPAM_TEXT)
+        self.assertEqual(SpamFilterHit.objects.count(), 2)
+        self.assertFalse(UploadedLogStat.objects.filter(source_id=self.spam.pk).exists())
+        self.assertTrue(UploadedLogStat.objects.filter(source_id=self.clean.pk).exists())
+
+    def test_runs_in_the_background_outside_tests(self):
+        with self.settings(TESTING=False), mock.patch.object(spam_filter.background, 'start') as start:
+            response = self._apply()
+        start.assert_called_once()
+        self.assertEqual(start.call_args.args[0], spam_filter._apply_to_existing_job)
+        self.assertContains(self.client.get(reverse('spam_rules')), 'in the background')
+        self.assertEqual(response.status_code, 302)
+
+    def test_one_run_at_a_time_across_workers(self):
+        SiteConfig.update_solo(spam_apply_until=timezone.now() + timedelta(minutes=5))
+        self._apply()
+        self.spam.refresh_from_db()
+        self.assertIsNone(self.spam.deleted_at)
+        self.assertContains(self.client.get(reverse('spam_rules')), 'being applied to existing logs already')
+        # A lease left behind by a worker that died expires.
+        SiteConfig.update_solo(spam_apply_until=timezone.now() - timedelta(seconds=1))
+        self._apply()
+        self.spam.refresh_from_db()
+        self.assertIsNotNone(self.spam.deleted_at)
+        self.assertIsNone(SiteConfig.get_solo().spam_apply_until)
+
+    def test_nothing_to_apply_without_enabled_rules(self):
+        SpamFilterRule.objects.update(is_enabled=False)
+        with mock.patch.object(spam_filter, 'apply_to_existing') as apply:
+            self._apply()
+        apply.assert_not_called()
+        self.assertContains(self.client.get(reverse('spam_rules')), 'No spam rule is enabled')
+
+    def test_logs_changed_during_the_scan_are_left_alone(self):
+        matches = spam_filter._scan_filterable_logs()
+        UploadedLog.objects.filter(pk=self.spam.pk).update(is_protected=True)
+        UploadedLog.objects.filter(pk=self.other_spam.pk).update(deleted_at=timezone.now())
+        self.assertEqual(spam_filter._trash_matches(matches), 0)
+        self.spam.refresh_from_db()
+        self.other_spam.refresh_from_db()
+        self.assertIsNone(self.spam.deleted_at)
+        self.assertFalse(self.other_spam.is_spam)
+        self.assertFalse(SpamFilterHit.objects.exists())
+        self.assertTrue(UploadedLogStat.objects.filter(source_id=self.spam.pk).exists())
+
+    def test_get_is_not_allowed(self):
+        self.assertEqual(self.client.get(reverse('apply_spam_rules')).status_code, 405)
+
+    def test_applies_every_enabled_rule(self):
         by_name = _rule(name='by name', username_pattern='^e$')
         _rule(name='disabled', filename_pattern='^d', is_enabled=False)
-        response = self.client.get(reverse('apply_spam_rules'))
-        listed = {log.upload_id: log.matched_rule for log in response.context['logs']}
-        self.assertEqual(listed[self.clean.upload_id], by_name)
-        self.assertEqual(response.context['total'], 3)
+        self._apply()
+        self.clean.refresh_from_db()
+        self.assertEqual(self.clean.spam_rule, by_name)
+        self.assertEqual(SpamFilterHit.objects.count(), 3)
 
     def test_helpers_logs_are_left_out(self):
-        UploadedLog.objects.create(
+        helpers = UploadedLog.objects.create(
             forum_username='f', original_filename='f.txt', content=SPAM_TEXT, uploaded_logged_in=True,
         )
         merged = UploadedLog.objects.create(
             forum_username='g', original_filename='g.txt', content=SPAM_TEXT,
             created_by=User.objects.create_user(username='helper', password='pw'),
         )
-        response = self.client.get(reverse('apply_spam_rules'))
-        self.assertEqual(response.context['total'], 2)
-        self.client.post(reverse('apply_spam_rules'), {'selected': [merged.upload_id]})
-        merged.refresh_from_db()
+        unknown = UploadedLog.objects.create(
+            forum_username='h', original_filename='h.txt', content=SPAM_TEXT, uploaded_logged_in=None,
+        )
+        self._apply()
+        for log in (helpers, merged, unknown):
+            log.refresh_from_db()
+        self.assertIsNone(helpers.deleted_at)
         self.assertIsNone(merged.deleted_at)
+        self.assertTrue(unknown.is_spam)
 
-    def test_scan_stops_at_its_cap(self):
-        with mock.patch.object(spam_filter, 'APPLY_SCAN_MAX_LOGS', 1):
-            response = self.client.get(reverse('apply_spam_rules'))
-        self.assertEqual(response.context['scanned'], 1)
-        self.assertTrue(response.context['stopped_early'])
-        self.assertContains(response, 'Only the newest 1 logs were checked')
-        response = self.client.get(reverse('apply_spam_rules'))
-        self.assertFalse(response.context['stopped_early'])
-
-    def test_preview_respects_length_bounds_without_content_regex(self):
+    def test_length_bounds_without_content_regex(self):
         self.rule.delete()
         _rule(name='short', max_content_length=len('normal'))
-        response = self.client.get(reverse('apply_spam_rules'))
-        self.assertEqual([log.upload_id for log in response.context['logs']], [self.clean.upload_id])
+        self._apply()
+        self.assertEqual(list(UploadedLog.objects.filter(is_spam=True)), [self.clean])
 
     def test_restored_logs_are_never_trashed_again(self):
-        self.client.post(reverse('apply_spam_rules'), {'selected': [self.spam.upload_id]})
+        self._apply()
         self.spam.refresh_from_db()
         restore_uploaded_log(self.spam)
-        UploadedLog.objects.filter(pk=self.other_spam.pk).update(deleted_at=timezone.now())
-        self.other_spam.refresh_from_db()
-        restore_uploaded_log(self.other_spam)  # trashed by hand, not by the filter
-
-        response = self.client.get(reverse('apply_spam_rules'))
-        self.assertEqual(response.context['total'], 0)
-        self.client.post(reverse('apply_spam_rules'), {
-            'selected': [self.spam.upload_id, self.other_spam.upload_id],
-        })
-        self.assertFalse(UploadedLog.objects.trashed().filter(
-            pk__in=[self.spam.pk, self.other_spam.pk],
-        ).exists())
-
-    def test_post_trashes_only_checked_matching_logs(self):
-        self.client.post(reverse('apply_spam_rules'), {
-            'selected': [self.spam.upload_id, self.protected.upload_id, self.clean.upload_id],
-        })
-        for log in (self.spam, self.other_spam, self.protected, self.clean):
-            log.refresh_from_db()
-        self.assertIsNotNone(self.spam.deleted_at)
-        self.assertTrue(self.spam.is_spam)
-        self.assertEqual(self.spam.spam_rule, self.rule)
-        self.assertIsNone(self.other_spam.deleted_at)
-        self.assertIsNone(self.protected.deleted_at)
-        self.assertIsNone(self.clean.deleted_at)
-        hit = SpamFilterHit.objects.get()
-        self.assertEqual((hit.upload, hit.source), (self.spam, SpamFilterHit.SOURCE_RETROACTIVE))
-        self.assertEqual(hit.content_length, len(SPAM_TEXT))
-        self.assertFalse(UploadedLogStat.objects.filter(source_id=self.spam.pk).exists())
-        self.assertTrue(UploadedLogStat.objects.filter(source_id=self.other_spam.pk).exists())
+        UploadedLog.objects.filter(pk=self.clean.pk).update(deleted_at=timezone.now())
+        self.clean.refresh_from_db()
+        restore_uploaded_log(self.clean)  # trashed by hand, not by the filter
+        _rule(name='normal', content_pattern='normal')
+        self._apply()
+        self.assertFalse(UploadedLog.objects.trashed().filter(pk__in=[self.spam.pk, self.clean.pk]).exists())
 
     def test_copy_keeps_the_exemption(self):
         helper = User.objects.create_user(username='helper', password='pw')
@@ -570,18 +664,10 @@ class ApplySpamRulesTests(TestCase):
         self.assertTrue(copy.spam_exempt)
         self.assertTrue(copy.uploaded_logged_in)
 
-    def test_unknown_uploader_is_listed_unchecked(self):
-        UploadedLog.objects.filter(pk=self.spam.pk).update(uploaded_logged_in=None)
-        response = self.client.get(reverse('apply_spam_rules'))
-        self.assertEqual(response.context['total'], 2)
-        self.assertContains(response, 'uploaded before the spam filter')
-        self.assertContains(response, f'value="{self.spam.upload_id}" class="spr-select">')
-        self.assertContains(response, f'value="{self.other_spam.upload_id}" class="spr-select" checked>')
-
     def test_restoring_later_trashed_spam_keeps_its_channel(self):
         helper = User.objects.create_user(username='helper', password='pw')
         case = InfectionCase.objects.create(owner=helper, username='a')
-        self.client.post(reverse('apply_spam_rules'), {'selected': [self.spam.upload_id]})
+        self._apply()
         self.spam.refresh_from_db()
         restore_uploaded_log(self.spam)
         self.spam.refresh_from_db()
@@ -589,7 +675,7 @@ class ApplySpamRulesTests(TestCase):
         self.assertFalse(InfectionCaseLog.objects.filter(case=case).exists())
 
     def test_analysis_of_spam_never_writes_a_stats_row(self):
-        self.client.post(reverse('apply_spam_rules'), {'selected': [self.spam.upload_id]})
+        self._apply()
         self.spam.refresh_from_db()
         update_uploaded_log_stat_snapshot(self.spam, {'summary': {}})
         self.assertFalse(UploadedLogStat.objects.filter(source_id=self.spam.pk).exists())
@@ -632,6 +718,23 @@ class SpamStatsTests(TestCase):
         self.assertEqual(labels, ['casino', 'gone (deleted)', 'restored (false positives)'])
         self.assertEqual(sum(spam['series']['series'][0]['data']), 2)
 
+    def test_latest_caught_logs_with_content(self):
+        for index in range(25):
+            SpamFilterHit.objects.create(
+                rule_name='r', upload_id_text=f'log-{index}', content_excerpt=f'spam text {index}',
+                content_length=2000 if index == 24 else 11,
+            )
+        response = self.client.get(reverse('spam_stats'))
+        recent = response.context['spam']['recent']
+        self.assertEqual(len(recent), 20)
+        self.assertEqual(recent[0]['upload_id_text'], 'log-24')
+        self.assertTrue(recent[0]['truncated'])
+        self.assertFalse(recent[1]['truncated'])
+        self.assertEqual(recent[0]['rule_label'], 'r (deleted)')
+        self.assertFalse(recent[0]['log_exists'])
+        self.assertContains(response, 'spam text 24')
+        self.assertNotContains(response, 'spam text 4<')
+
     def test_date_range_filters_hits(self):
         hit = SpamFilterHit.objects.create(rule_name='old')
         SpamFilterHit.objects.filter(pk=hit.pk).update(created_at=timezone.now() - timedelta(days=60))
@@ -662,7 +765,7 @@ class SpamRuleDeletedDuringApplyTests(TransactionTestCase):
         gone = SpamFilterRule.objects.get(pk=rule.pk)
         rule.delete()
         with mock.patch.object(spam_filter, '_compiled_rules', return_value=[spam_filter.CompiledRule(gone)]):
-            self.assertIsNone(spam_filter.trash_as_spam([log.upload_id]))
+            self.assertIsNone(spam_filter.trash_as_spam())
         log.refresh_from_db()
         self.assertIsNone(log.deleted_at)
         self.assertFalse(log.is_spam)

@@ -2,7 +2,8 @@
 
 A rule matches a log when every condition it sets holds: its content length
 lies within the rule's bounds and each of its regexes is found in its field
-(content, forum username, filename, detected log type). The upload view asks
+(content, forum username, filename) and its detected log type is one the rule
+picks. The upload view asks
 `match_rule` before saving an anonymous upload; a spam log is saved straight
 into the trash, never analyzed, and a SpamFilterHit records it for the
 statistics. Logged-in users' uploads are never filtered.
@@ -10,26 +11,23 @@ statistics. Logged-in users' uploads are never filtered.
 import logging
 import time
 
+from datetime import timedelta
+
+from django.conf import settings
 from django.db import IntegrityError, transaction
-from django.db.models import Count, Max
-from django.db.models.functions import Length
+from django.db.models import Count, Max, Q
+from django.db.models.functions import Length, Substr
 from django.utils import timezone
 
-from . import regex_engine
-from .models import SpamFilterHit, SpamFilterRule, UploadedLog, UploadedLogStat
+from . import background, regex_engine
+from .models import SiteConfig, SpamFilterHit, SpamFilterRule, UploadedLog, UploadedLogStat
 
 logger = logging.getLogger(__name__)
 
-# Logs the "apply to existing" preview lists at most.
-PREVIEW_LIMIT = 500
 # The rule form's preview: the newest live logs it tests a draft rule on, and
 # how long it may take (contents of whole logs are read for a content regex).
 DRAFT_PREVIEW_MAX_LOGS = 200
 DRAFT_PREVIEW_TIME_BUDGET_S = 3.0
-# "Apply to existing" tests the newest logs only, within a time budget that
-# keeps the request well inside the worker timeout; apply again for older ones.
-APPLY_SCAN_MAX_LOGS = 2000
-APPLY_SCAN_TIME_BUDGET_S = 10.0
 
 _CACHE = {'version': None, 'rules': []}
 
@@ -41,6 +39,7 @@ class CompiledRule:
         self.rule = rule
         self.min_length = rule.min_content_length
         self.max_length = rule.max_content_length
+        self.log_types = frozenset(rule.log_types or ())
         self.checks = []
         self.valid = True
         for upload_field, pattern, _label in rule.patterns():
@@ -54,7 +53,7 @@ class CompiledRule:
                 logger.warning('Spam rule %s has a pattern that does not compile: %r', rule.pk, pattern)
                 self.valid = False
             self.checks.append((upload_field, compiled))
-        if not self.checks and not rule.has_length_bounds():
+        if not rule.has_conditions():
             self.valid = False
 
     def length_ok(self, length: int) -> bool:
@@ -63,6 +62,9 @@ class CompiledRule:
         if self.max_length is not None and length > self.max_length:
             return False
         return True
+
+    def log_type_ok(self, log_type: str) -> bool:
+        return not self.log_types or log_type in self.log_types
 
     def needs_content(self) -> bool:
         return any(upload_field == 'content' for upload_field, _compiled in self.checks)
@@ -74,7 +76,7 @@ class CompiledRule:
             return False
         if content_length is None:
             content_length = len(fields.get('content') or '')
-        if not self.length_ok(content_length):
+        if not self.length_ok(content_length) or not self.log_type_ok(fields.get('log_type') or ''):
             return False
         return all(compiled.search(fields.get(upload_field) or '') for upload_field, compiled in self.checks)
 
@@ -118,7 +120,8 @@ def match_rule(*, content, forum_username, original_filename, log_type):
     return None
 
 
-def _hit(rule, source, *, upload_pk, upload_id, forum_username, original_filename, log_type, content_length):
+def _hit(rule, source, *, upload_pk, upload_id, forum_username, original_filename, log_type, content_length,
+         content_excerpt):
     return SpamFilterHit(
         rule=rule,
         rule_name=rule.name,
@@ -129,6 +132,7 @@ def _hit(rule, source, *, upload_pk, upload_id, forum_username, original_filenam
         original_filename=(original_filename or '')[:255],
         log_type=(log_type or '')[:32],
         content_length=content_length,
+        content_excerpt=(content_excerpt or '')[:SpamFilterHit.EXCERPT_CHARS],
     )
 
 
@@ -136,7 +140,7 @@ def record_hit(rule: SpamFilterRule, upload: UploadedLog, source: str) -> SpamFi
     hit = _hit(
         rule, source, upload_pk=upload.pk, upload_id=upload.upload_id, forum_username=upload.forum_username,
         original_filename=upload.original_filename, log_type=upload.log_type,
-        content_length=len(upload.content or ''),
+        content_length=len(upload.content or ''), content_excerpt=upload.content,
     )
     hit.save()
     return hit
@@ -155,11 +159,14 @@ def _log_rows(qs, needs_content):
     columns = [
         'pk', 'upload_id', 'forum_username', 'original_filename', 'log_type', 'content_chars',
         'created_at', 'deleted_at', 'is_protected', 'spam_exempt', 'is_spam',
-        'created_by_id', 'uploaded_logged_in', 'recipient_user__username',
+        'created_by_id', 'uploaded_logged_in', 'recipient_user__username', 'content_head',
     ]
     if needs_content:
         columns.append('content')
-    return qs.annotate(content_chars=Length('content')).values(*columns)
+    return qs.annotate(
+        content_chars=Length('content'),
+        content_head=Substr('content', 1, SpamFilterHit.EXCERPT_CHARS),
+    ).values(*columns)
 
 
 def _row_fields(row):
@@ -190,8 +197,7 @@ def _filterable_logs():
     """The logs the spam filter may trash: live, not deletion-protected, never
     restored from the trash, and not from a logged-in user (uploaded while
     logged in, a helper's copy, or a merge). Logs from before uploads recorded
-    that (uploaded_logged_in None) are included; "apply to existing" leaves
-    them unchecked."""
+    that (uploaded_logged_in None) count as anonymous."""
     return (
         UploadedLog.objects.live()
         .filter(is_protected=False, spam_exempt=False, created_by__isnull=True)
@@ -199,27 +205,29 @@ def _filterable_logs():
     )
 
 
-def _scan_filterable_logs(upload_ids=None, *, max_logs=None, time_budget_s=None):
-    """``(matches [(row, rule)], scanned, timed out)``: the filterable logs
-    (newest first) an enabled rule matches, each with the first rule that does,
-    as at upload. The content is read only when an enabled rule has a content
-    regex; length bounds use the length the database computes. Without
-    `max_logs` / `time_budget_s`, the "apply to existing" limits apply."""
-    max_logs = APPLY_SCAN_MAX_LOGS if max_logs is None else max_logs
-    time_budget_s = APPLY_SCAN_TIME_BUDGET_S if time_budget_s is None else time_budget_s
+def _scan_filterable_logs():
+    """``[(row, rule)]``: every filterable log (newest first) an enabled rule
+    matches, each with the first rule that does, as at upload.
+
+    No cap: live logs are purged after 30 days, and scanning all of them (about
+    a thousand, 200 MB) takes seconds, well inside the worker timeout. The
+    content is read only when an enabled rule has a content regex; length
+    bounds use the length the database computes.
+    """
     compiled_rules = [compiled for compiled in _compiled_rules() if compiled.valid]
     if not compiled_rules:
-        return [], 0, False
-    qs = _filterable_logs()
-    if upload_ids is not None:
-        qs = qs.filter(upload_id__in=list(upload_ids))
+        return []
     rows = _log_rows(
-        qs.order_by('-created_at', '-id'), any(compiled.needs_content() for compiled in compiled_rules),
+        _filterable_logs().order_by('-created_at', '-id'),
+        any(compiled.needs_content() for compiled in compiled_rules),
     )
-    return _scan(
-        rows, lambda row: _first_match(compiled_rules, _row_fields(row), row['content_chars'] or 0),
-        max_logs=max_logs, time_budget_s=time_budget_s,
-    )
+    matches = []
+    for row in rows.iterator(chunk_size=20):
+        rule = _first_match(compiled_rules, _row_fields(row), row['content_chars'] or 0)
+        if rule is not None:
+            row.pop('content', None)
+            matches.append((row, rule))
+    return matches
 
 
 def preview_draft_rule(rule: SpamFilterRule, *, max_logs=DRAFT_PREVIEW_MAX_LOGS,
@@ -243,65 +251,107 @@ def preview_draft_rule(rule: SpamFilterRule, *, max_logs=DRAFT_PREVIEW_MAX_LOGS,
     return {'logs_scanned': scanned, 'timed_out': timed_out, 'matches': [row for row, _matched in matches]}
 
 
-def matching_live_logs(limit: int = PREVIEW_LIMIT) -> dict:
-    """The filterable logs the enabled rules match, for "apply to existing".
+# Longer than a full scan ever takes; frees the lease should a worker die mid-run.
+APPLY_LEASE = timedelta(minutes=10)
 
-    Returns ``{logs (up to `limit`, newest first, without their content, each
-    with `matched_rule` set), total, scanned, stopped_early}``; a scan stopped
-    by its log cap or time budget covers the newest logs only.
+
+def _take_apply_lease():
+    """The lease end when this caller may run "apply to existing", else None.
+
+    A row in the database, not the cache: each worker process has its own cache.
     """
-    matches, scanned, timed_out = _scan_filterable_logs()
-    stopped_early = timed_out or (scanned >= APPLY_SCAN_MAX_LOGS and _filterable_logs().count() > scanned)
-    shown = {row['pk']: rule for row, rule in matches[:limit]}
-    logs = list(
-        UploadedLog.objects.filter(pk__in=shown).defer('content')
-        .select_related('recipient_user').order_by('-created_at', '-id')
-    )
-    for log in logs:
-        log.matched_rule = shown[log.pk]
-    return {'logs': logs, 'total': len(matches), 'scanned': scanned, 'stopped_early': stopped_early}
+    now = timezone.now()
+    until = now + APPLY_LEASE
+    SiteConfig.get_solo()
+    taken = SiteConfig.objects.filter(pk=1).filter(
+        Q(spam_apply_until__isnull=True) | Q(spam_apply_until__lte=now)
+    ).update(spam_apply_until=until)
+    return until if taken else None
 
 
-def trash_as_spam(upload_ids) -> int | None:
-    """Trash the given filterable logs that an enabled rule still matches; returns how many.
+def _release_apply_lease(until):
+    SiteConfig.objects.filter(pk=1, spam_apply_until=until).update(spam_apply_until=None)
+
+
+def apply_to_existing() -> bool:
+    """Trash every log the enabled rules match now, off the request thread.
+
+    False when a run is going on already (in any worker). Synchronous under
+    the test runner.
+    """
+    until = _take_apply_lease()
+    if until is None:
+        return False
+    if getattr(settings, 'TESTING', False):
+        _apply_to_existing_job(until)
+    else:
+        background.start(_apply_to_existing_job, until, name='spam-filter-apply')
+    return True
+
+
+def _apply_to_existing_job(until):
+    try:
+        for _attempt in range(2):
+            count = trash_as_spam()
+            if count is not None:
+                logger.info('Spam filter applied to existing logs: %s trashed', count)
+                return
+            # A rule was deleted meanwhile: once more with the current rules.
+        logger.warning('Spam filter not applied to existing logs: rules kept changing during the run')
+    finally:
+        _release_apply_lease(until)
+
+
+def trash_as_spam() -> int | None:
+    """Trash every filterable log an enabled rule matches now; returns how many.
 
     Their statistics rows go too: spam stays out of /stats/ (a restore brings
     the row back). None when a matching rule was deleted meanwhile (nothing is
     trashed then).
     """
-    upload_ids = list(upload_ids)
-    matches, _scanned, _timed_out = _scan_filterable_logs(
-        upload_ids, max_logs=len(upload_ids), time_budget_s=float('inf'),
-    )
+    matches = _scan_filterable_logs()
     if not matches:
         return 0
-    pks_by_rule = {}
-    for row, rule in matches:
-        pks_by_rule.setdefault(rule, []).append(row['pk'])
     try:
-        _trash_matches(matches, pks_by_rule)
+        return _trash_matches(matches)
     except IntegrityError:
         logger.warning('A spam rule vanished while trashing logs as spam; nothing trashed')
         return None
-    return len(matches)
 
 
-def _trash_matches(matches, pks_by_rule):
+def _trash_matches(matches) -> int:
+    """Trash the scanned matches that are still filterable; returns how many.
+
+    The scan reads every live log first, so a log can be protected, restored or
+    trashed by hand meanwhile: the rows are locked and checked again here, and
+    only those still filterable are trashed.
+    """
     now = timezone.now()
     with transaction.atomic():
+        still_filterable = set(
+            _filterable_logs().select_for_update()
+            .filter(pk__in=[row['pk'] for row, _rule in matches])
+            .values_list('pk', flat=True)
+        )
+        matches = [(row, rule) for row, rule in matches if row['pk'] in still_filterable]
+        pks_by_rule = {}
+        for row, rule in matches:
+            pks_by_rule.setdefault(rule, []).append(row['pk'])
         for rule, pks in pks_by_rule.items():
             logs = UploadedLog.objects.filter(pk__in=pks)
             logs.update(is_spam=True, spam_rule=rule)
             logs.move_to_trash(now)
-        UploadedLogStat.objects.filter(source_id__in=[row['pk'] for row, _rule in matches]).delete()
+        UploadedLogStat.objects.filter(source_id__in=still_filterable).delete()
         SpamFilterHit.objects.bulk_create([
             _hit(
                 rule, SpamFilterHit.SOURCE_RETROACTIVE, upload_pk=row['pk'], upload_id=row['upload_id'],
                 forum_username=row['forum_username'], original_filename=row['original_filename'],
                 log_type=row['log_type'], content_length=row['content_chars'] or 0,
+                content_excerpt=row['content_head'],
             )
             for row, rule in matches
         ])
+    return len(matches)
 
 
 def mark_restored(log: UploadedLog) -> None:
