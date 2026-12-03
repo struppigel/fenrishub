@@ -103,6 +103,13 @@ class SporBlockEntryTests(SimpleTestCase):
         self.assertEqual(defender.name, 'Trojan:JS/Fake.A!ams')
         self.assertEqual({defender, timeline, summary, action}, {defender})
 
+    def test_a_policy_exclusion_is_the_same_exclusion(self):
+        plain = _block(['2026-11-17 16:12:59 [Paths] C:\\ProgramData\\evil\\'])
+        policy = _block(['2026-11-17 16:12:59 [Paths (policy)] C:\\ProgramData\\evil\\ <==== !defender-exclusion'])
+        self.assertEqual(policy.entry_type, 'spor_defender_exclusion')
+        self.assertEqual(policy, plain)
+        self.assertIsNone(_block(['2026-11-17 16:12:59 [Other (policy)] C:\\x']))
+
     def test_defender_exclusions(self):
         path = _block(['2026-11-17 16:12:59 [Paths] C:\\Users\\Bob\\Downloads\\'])
         extension = _block(['2026-11-17 16:13:00 [Extensions] .xyz'])

@@ -46,7 +46,7 @@ from .auth import DEFAULT_ANALYZER_FIXLIST_TEMPLATE, effective_analyzer_fixlist_
 from .guest import deny_guests, guest_or_login_required, is_guest_request
 from .snippets import analyzer_snippets_for, shared_tag_snippets_for
 from .speeches import analyzer_speeches_for, shared_tag_speeches_for
-from .utils import get_action_scoped_uploads
+from .utils import get_action_scoped_uploads, script_json
 
 # Analysis payloads with sorted keys: the cached one comes back from the
 # database (Postgres JSONB reorders keys), the fresh one from the analyzer, and
@@ -84,10 +84,11 @@ def log_analyzer_view(request):
     uploads = get_action_scoped_uploads(request.user).live().defer('content')[:200]
     requested_upload_id = (request.GET.get('upload_id') or '').strip()
     initial_upload_id = requested_upload_id if requested_upload_id else ''
-    snippets_json = mark_safe(json.dumps(analyzer_snippets_for(request.user)))
-    shared_tag_snippets_json = mark_safe(json.dumps(shared_tag_snippets_for(request.user)))
-    speeches_json = mark_safe(json.dumps(analyzer_speeches_for(request.user)))
-    shared_tag_speeches_json = mark_safe(json.dumps(shared_tag_speeches_for(request.user)))
+    # Inside the page's <script>: other helpers' shared snippets and speeches must not close it (</script>).
+    snippets_json = script_json(analyzer_snippets_for(request.user))
+    shared_tag_snippets_json = script_json(shared_tag_snippets_for(request.user))
+    speeches_json = script_json(analyzer_speeches_for(request.user))
+    shared_tag_speeches_json = script_json(shared_tag_speeches_for(request.user))
     # Bases for the {UPLOADLINK_*} speech placeholders. The per-user link needs a
     # forum username that only the browser knows, so the client appends ?u=.
     upload_link_helper_base = request.build_absolute_uri(

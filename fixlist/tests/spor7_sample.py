@@ -21,6 +21,13 @@ TASK_BLOCK = [
     '    info: hidden, author Bob',
 ]
 
+TYPELIB_SCT = 'C:\\ProgramData\\fegilnca\\fveixinb.sct'
+TYPELIB_BLOCK = [
+    '2026-11-20 08:00:00 [typelib] HKU\\Bob\\Software\\Classes\\TypeLib\\{EAB22AC0-30C1-11CF-A7EB-0000C05BAE0B}\\1.0\\0\\win32 <==== !typelib-hijack',
+    f'    target: {TYPELIB_SCT} [unsigned] => as written script:{TYPELIB_SCT} <==== !typelib-hijack',
+    '    why: script: moniker (runs a scriptlet); a script, not a type library',
+]
+
 SPOR7 = '\n'.join([
     '==================== Spor 0.7.1 - forensic triage log ==============================================',
     'Created:   2026-11-21 09:00:00 UTC (local time 10:00, UTC+01:00)',
@@ -114,6 +121,10 @@ SPOR7 = '\n'.join([
     '',
     '2026-09-05 04:53:50 [startup] C:\\Users\\Bob\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs\\Startup\\Evil.lnk',
     f'    target: {PROGRAM}',
+    '',
+    '--- TypeLib registrations: a script or URL, a per-user override, per-user ones written in the time window ---',
+    '',
+    *TYPELIB_BLOCK,
     '',
     '==================== RUNNING PROCESSES - programs running now from user-writable folders, unsigned, or with unsigned modules ====',
     '(line: started [pid] program [status] => parent; command line; arguments <==== flags)',

@@ -28,6 +28,7 @@ from . import spor_log as sl
 SPOR_ENTRY_TYPES = (
     "spor_run", "spor_service", "spor_task", "spor_startup", "spor_defender", "spor_defender_exclusion",
     "spor_software", "spor_installer", "spor_cached_msi", "spor_package", "spor_process", "spor_file",
+    "spor_typelib",
 )
 # The parsed types a rule can be restricted to: FRST's, then Spor's.
 ALL_ENTRY_TYPES = ex.ENTRY_TYPES + SPOR_ENTRY_TYPES
@@ -159,6 +160,24 @@ def _startup(item, subs):
     return _entry('spor_startup', filepath=item.item, name=_path(target).lower(), file_not_signed=_unsigned(item.status))
 
 
+# PERSISTENCE "TypeLib registrations" (Spor 0.15.0): "[typelib] HKU\Bob\Software\Classes\TypeLib\{GUID}\1.0\0\win32".
+_TYPELIB_KEY_RE = re.compile(r'\\TypeLib\\(\{[0-9A-Fa-f-]{36}\}\\[^\\]{1,40}\\[0-9A-Fa-f]{1,8}\\win(?:32|64))$', re.IGNORECASE)
+
+
+def _typelib(item, subs):
+    """A TypeLib registration: the library's GUID, version, language and
+    platform (not the hive or the user: the same hijack on another PC), and
+    the file its "target:" line names; a URL target goes into the arguments."""
+    m = _TYPELIB_KEY_RE.search(item.item)
+    if not m:
+        return None
+    target_value = _sub(subs, 'target')
+    path, status = _program(target_value)
+    url = '' if path else target_value.split(' => ', 1)[0].split(' <==== ', 1)[0].strip()
+    return _entry('spor_typelib', name=m.group(1).lower(), filepath=path, arguments=url,
+                  file_not_signed=_unsigned(status))
+
+
 def _parent_name(rest):
     """The nearest parent of a RUNNING PROCESSES line ("parent X (pid) < ..."),
     lowercased, without its pid; '' when it is gone, unknown or none."""
@@ -263,11 +282,17 @@ def _parse_item(item, texts):
         return _task(item, subs)
     if kind == 'startup':
         return _startup(item, subs)
+    if kind == 'typelib':
+        return _typelib(item, subs)
     if len(tags) != 1:
         return None
     tag = tags[0]
     if tag == 'cached msi':
         return _cached_msi(item, subs)
+    # Spor 0.8.1+: "[Paths (policy)]", an exclusion set through the Policies key:
+    # the same exclusion (a rule for it matches both).
+    if tag.endswith(' (policy)') and tag[:-len(' (policy)')] in _EXCLUSION_KINDS:
+        tag = tag[:-len(' (policy)')]
     if tag in _EXCLUSION_KINDS:
         value = item.item.strip()
         if not value:

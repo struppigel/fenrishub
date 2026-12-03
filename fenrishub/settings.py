@@ -48,9 +48,19 @@ def _env_list(name, default=None):
     return [item.strip() for item in value.split(',') if item.strip()]
 
 
-SECRET_KEY = os.getenv('SECRET_KEY', 'django-insecure-fenrishub-dev-key-change-in-production')
+# Railway sets these in every deploy (build, pre-deploy, run); a dev machine does not.
+ON_RAILWAY = any(os.getenv(name) for name in ('RAILWAY_ENVIRONMENT', 'RAILWAY_ENVIRONMENT_NAME', 'RAILWAY_PROJECT_ID'))
 
-DEBUG = _env_bool('DEBUG', True)
+# Fail closed in production: debug pages only when asked for there, and no
+# known fallback key to sign sessions with (a missing SECRET_KEY stops the
+# deploy's test run, so the running version stays up).
+DEBUG = _env_bool('DEBUG', not ON_RAILWAY)
+SECRET_KEY = os.getenv('SECRET_KEY', '').strip()
+if not SECRET_KEY:
+    if ON_RAILWAY or not DEBUG:
+        from django.core.exceptions import ImproperlyConfigured
+        raise ImproperlyConfigured('SECRET_KEY must be set when DEBUG is off or on Railway.')
+    SECRET_KEY = 'django-insecure-fenrishub-dev-key-change-in-production'
 TESTING = 'test' in sys.argv
 
 # centralbox.dev hash lookups (fixlist/centralbox.py). Empty: the feature is

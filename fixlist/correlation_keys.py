@@ -242,6 +242,25 @@ def regval_key(key_path, value):
     return f'regval:{part}|{value}'
 
 
+def registry_value_key(text):
+    """The `regval:` key of a text in FRST's registry value shape ("<key>:
+    [<value>] <data>": an FRST line, a Spor 0.15.0 DEFENDER "[setting]" item);
+    '' for none."""
+    match = _REG_VALUE_LINE_RE.match((text or '').strip())
+    return regval_key(*match.groups()) if match else ''
+
+
+# The same shape anywhere in a text, after a blank or at its start (a Spor
+# SUMMARY or TIMELINE line: "Defender exclusions hidden ... => HKLM\...: [X] 1").
+_REG_VALUE_IN_TEXT_RE = re.compile(r'(?:^|(?<=\s))(HK[A-Z_]{1,20}(?:-x32)?\\[^:\[\]\r\n]{1,300}): \[([^\[\]\r\n]{1,200})\]')
+
+
+def registry_value_key_in(text):
+    """registry_value_key of the first registry value a text names anywhere; '' for none."""
+    match = _REG_VALUE_IN_TEXT_RE.search(text or '')
+    return regval_key(*match.groups()) if match else ''
+
+
 def _target_regval(text):
     """The `regval:` key of a registry value target: "<key>\\\\<value>" (a
     Fixlog result, the value optionally quoted and followed by "=<data>") or
@@ -521,10 +540,8 @@ def line_keys(line):
     typed.discard('')
     if not typed and entry_type != 'runkey':
         # Any other registry value line ("<key>: [<value>] <data>").
-        registry = _REG_VALUE_LINE_RE.match(text)
-        if registry:
-            typed.add(regval_key(*registry.groups()))
-            typed.discard('')
+        typed.add(registry_value_key(text))
+        typed.discard('')
     # The name of a program is the weakest key: an entry found through its
     # Uninstall key or MSI product code too says so.
     for key in sorted(typed, key=lambda key: (key.startswith('app:'), key)):

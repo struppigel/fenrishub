@@ -9,7 +9,8 @@ from dataclasses import dataclass, field
 
 from .. import spor_log
 from ..correlation_keys import (
-    argument_paths, identity_key, is_host_program, is_path_key, msi_key, software_keys,
+    argument_paths, identity_key, is_host_program, is_path_key, msi_key, registry_value_key, registry_value_key_in,
+    software_keys,
 )
 from ..file_hashes import normalized_path
 from ..log_highlighting import defender_severity
@@ -119,6 +120,32 @@ def _spor_entries(upload_ids, index, spor_logs=None, facts=None):
             index.setdefault(key, []).extend(entries)
 
 
+# Sections whose lines name a registry value in FRST's shape (Spor 0.15.0).
+_SETTING_SECTIONS = frozenset({spor_log.SECTION_DEFENDER, spor_log.SECTION_SUMMARY, spor_log.SECTION_TIMELINE})
+
+
+def _registry_setting_entries(upload_id, lines, index, known):
+    """Spor 0.15.0: a registry value in FRST's shape ("HKLM\\...\\Windows
+    Defender: [HideExclusionsFromLocalAdmins] 1"): the DEFENDER "[setting]"
+    row, and the SUMMARY and TIMELINE lines that repeat it, under the
+    `regval:` key FRST's line of the same value has."""
+    for line_no, title, item in spor_log.iter_section_items(lines, known, skip=frozenset({spor_log.SECTION_LEGEND})):
+        if title not in _SETTING_SECTIONS:
+            continue
+        if title == spor_log.SECTION_DEFENDER:
+            key = registry_value_key(item.item) if item.tag_list == ['setting'] else ''
+        else:
+            key = registry_value_key_in(item.text) if '!hidden-exclusions' in item.flags else ''
+        if not key:
+            continue
+        text, extra = spor_log.as_written(lines, line_no)
+        entry = _plain_mention(upload_id, LOG_TYPE_SPOR, line_no, text, 'registry', file=key.split('|', 1)[1],
+                               section=title, time=item.time, tags=item.tags, extra=extra)
+        entry['flags'] = item.flags[:10]
+        entry['severity'] = evidence_severity(item.flags, '')
+        index.setdefault(key, []).append(entry)
+
+
 # USB DRIVES sub-lines that name a file the item line starts: "target:" (what
 # autorun.inf runs), "argument file:" (a worm's hidden copy, named relative to
 # the drive in a shortcut's arguments), "item list target:", "icon file:".
@@ -165,6 +192,7 @@ def spor_log_entries(upload_id, lines, index, known=None, usb_files=None, loaded
             if key:
                 index.setdefault(key, []).append(entry)
     _software_entries(upload_id, lines, index)
+    _registry_setting_entries(upload_id, lines, index, known)
     for evidence in spor_log.iter_timeline_evidence(lines, known):
         key = _path_key(evidence.path)
         if not key:
@@ -690,7 +718,9 @@ def _loaded_links(loaded_files, index, by_line):
 # "=> thumbprint <SHA-1>; valid ..." of a root certificate line (DEFENDER's
 # "Root certificates added", Spor 0.9.0, and its SUMMARY line).
 _ROOT_THUMBPRINT_RE = re.compile(r'(?:^|; )thumbprint ([0-9A-Fa-f]{40})(?=;|$)')
-CUSTOM_ROOT_FLAG = '!custom-root'
+# The flags of a root certificate line (Spor Security.RootFlag): an older custom
+# root, one added in the time window, one named like Windows' own.
+ROOT_CERT_FLAGS = frozenset({'!custom-root', '!root-cert', '!fake-root'})
 
 
 def _cert_links(upload_id, lines, known, index):
@@ -701,7 +731,7 @@ def _cert_links(upload_id, lines, known, index):
     Microsoft's."""
     roots = {}
     for no, title, item in spor_log.iter_section_items(lines, known, skip=frozenset({spor_log.SECTION_LEGEND})):
-        if CUSTOM_ROOT_FLAG not in item.flags:
+        if not ROOT_CERT_FLAGS.intersection(item.flags):
             continue
         m = _ROOT_THUMBPRINT_RE.search(item.rest)
         if not m:

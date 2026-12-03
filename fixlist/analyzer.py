@@ -1437,10 +1437,11 @@ def _index_rules(buckets, rules, *, require_status=True, filepath_fallback=True)
                 except ValueError:
                     pass
             elif rule.match_type == ClassificationRule.MATCH_REGEX:
-                try:
-                    buckets["__wholelog_regex"].append((rule, re.compile(rule.source_text)))
-                except re.error:
-                    pass
+                # re2 first, like line rules and the whole-log preview: a whole-log
+                # search runs over the entire log, where stdlib re can backtrack for minutes.
+                compiled = regex_engine.compile(rule.source_text)
+                if compiled is not None:
+                    buckets["__wholelog_regex"].append((rule, compiled))
             continue
 
         rule_path = _rule_path(rule)

@@ -86,6 +86,8 @@ INFO_FLAGS = frozenset({
     # Spor 0.9.0: a PC maker's reset hook, a proxy, extension developer mode,
     # an older custom root certificate, Settings pages hidden by policy
     '!reset-config', '!proxy', '!dev-mode', '!custom-root', '!settings-changed',
+    # Spor 0.11.0: a removed task's name left in TaskCache (it cannot run)
+    '!task-leftover',
 })
 
 

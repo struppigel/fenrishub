@@ -265,6 +265,8 @@ def _apply_conflict_resolutions(
                     # match unit) is another rule.
                     condition_key=existing_rule.condition_key,
                     match_unit=existing_rule.match_unit,
+                    # A whole-log rule of the same text is another rule too (unique_together).
+                    whole_log=existing_rule.whole_log,
                 )
                 .exclude(pk=existing_rule.pk)
                 .first()

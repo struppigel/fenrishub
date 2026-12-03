@@ -22,7 +22,17 @@ from .. import trash
 from ..fix_message import effective_fix_message
 from ..models import Fixlist, AccessLog, UploadedLog
 from .guest import deny_guests
-from .utils import _purge_old_trash, collect_selected_ids, get_client_ip, non_empty_params, redirect_preserving_filters, check_missing_ids
+from .utils import _purge_old_trash, collect_selected_ids, get_valid_client_ip, non_empty_params, redirect_preserving_filters, check_missing_ids
+
+
+def _log_access(request, fixlist):
+    """An AccessLog row for a share / download of `fixlist`. The client IP is
+    validated: a junk X-Forwarded-For ("unknown") is stored as none, not a 500."""
+    AccessLog.objects.create(
+        fixlist=fixlist,
+        ip_address=get_valid_client_ip(request),
+        user_agent=request.META.get('HTTP_USER_AGENT', ''),
+    )
 
 
 def _build_fixlists_listing_context(request, *, deleted: bool) -> dict:
@@ -464,11 +474,7 @@ def shared_fixlist_view(request, token):
     _assert_can_access_shared_fixlist(request, fixlist)
 
     # Log access
-    AccessLog.objects.create(
-        fixlist=fixlist,
-        ip_address=get_client_ip(request),
-        user_agent=request.META.get('HTTP_USER_AGENT', '')
-    )
+    _log_access(request, fixlist)
 
     # Let the owner preview the page as a guest with ?preview=guest.
     preview_as_guest = (
@@ -498,11 +504,7 @@ def download_fixlist(request, token):
     Fixlist.objects.filter(pk=fixlist.pk).update(download_count=F('download_count') + 1)
     
     # Log access
-    AccessLog.objects.create(
-        fixlist=fixlist,
-        ip_address=get_client_ip(request),
-        user_agent=request.META.get('HTTP_USER_AGENT', '')
-    )
+    _log_access(request, fixlist)
     
     response = HttpResponse(fixlist.content, content_type='text/plain')
     response['Content-Disposition'] = 'attachment; filename="Fixlist.txt"'
@@ -516,10 +518,6 @@ def copy_to_clipboard_api(request, token):
     fixlist = get_object_or_404(Fixlist, share_token=token)
     _assert_can_access_shared_fixlist(request, fixlist)
 
-    AccessLog.objects.create(
-        fixlist=fixlist,
-        ip_address=get_client_ip(request),
-        user_agent=request.META.get('HTTP_USER_AGENT', '')
-    )
+    _log_access(request, fixlist)
     
     return _noindex(JsonResponse({'content': fixlist.content}))

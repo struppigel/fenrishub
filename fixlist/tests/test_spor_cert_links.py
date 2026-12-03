@@ -80,6 +80,13 @@ class SporCertificateLinkTests(SimpleTestCase):
         (miner,) = [entry for entry in self.links[str(ROOT_NO)] if entry['line_no'] == MINER_NO]
         self.assertEqual(miner['other_path'], MINER)
 
+    def test_every_root_flag_links(self):
+        # Spor writes !fake-root for a root named like Windows' own (this one), !root-cert for one added in the window
+        for flag in ('!fake-root', '!root-cert'):
+            with self.subTest(flag=flag):
+                links = self_links('spor-cert', SPOR.replace('!custom-root', flag))
+                self.assertEqual(linked(links, MINER_NO), {SUMMARY_NO: MATCH_CERTIFICATE, ROOT_NO: MATCH_CERTIFICATE})
+
     def test_a_file_with_another_thumbprint_is_not_linked(self):
         self.assertEqual(linked(self.links, TOOL_NO), {})
         self.assertNotIn(TOOL_NO, linked(self.links, ROOT_NO))

@@ -552,10 +552,17 @@ def view_uploaded_log(request, upload_id):
             return redirect('view_uploaded_log', upload_id=upload_id)
 
         if action == 'rename_forum_username':
-            new_username = request.POST.get('forum_username', '').strip()
-            if new_username:
-                uploaded_log.forum_username = new_username
-                uploaded_log.save(update_fields=['forum_username'])
+            # The same rule and validation as every other rename: a trashed log stays as it is,
+            # another helper's log only for staff, 1-100 characters.
+            if uploaded_log.deleted_at is not None:
+                messages.error(request, "A trashed log can't be renamed.")
+            elif not user_can_rename_uploaded_log(request.user, uploaded_log):
+                messages.error(request, "This log is assigned to another helper: only staff can rename it.")
+            else:
+                try:
+                    rename_logs([uploaded_log], request.POST.get('forum_username', ''))
+                except ValueError as exc:
+                    messages.error(request, str(exc))
             return redirect('view_uploaded_log', upload_id=upload_id)
 
         if action == 'rename_machine_logs':

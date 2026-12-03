@@ -6,6 +6,7 @@ used across multiple view domains.
 """
 
 import io
+import json
 import ipaddress
 import re
 import zipfile
@@ -21,6 +22,7 @@ from django.urls import reverse
 from urllib.parse import parse_qsl, urlencode
 from datetime import timedelta
 from django.utils import timezone
+from django.utils.safestring import mark_safe
 
 from ..models import ApiRequestLog, CentralboxUsageMinute, InfectionCase, UploadedLog, Fixlist
 
@@ -319,3 +321,14 @@ def get_valid_client_ip(request):
 def custom_404_view(request, exception):
     """Custom 404 error page."""
     return render(request, '404.html', status=404)
+
+
+# What json_script escapes: JSON in a page's <script> cannot close it or start markup.
+_SCRIPT_JSON_ESCAPES = {ord(ch): chr(92) + 'u%04X' % ord(ch) for ch in '<>&'}
+
+
+def script_json(value):
+    """`value` as JSON safe to write into an inline <script> (a JS literal):
+    "<", ">" and "&" escaped as json_script does, so text from users
+    (snippets, speeches) cannot close the script."""
+    return mark_safe(json.dumps(value).translate(_SCRIPT_JSON_ESCAPES))
