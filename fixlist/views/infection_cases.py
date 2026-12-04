@@ -1,6 +1,7 @@
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.core.exceptions import ValidationError
+from django.core.paginator import Paginator
 from django.db import transaction
 from django.db.models import Prefetch
 from django.http import HttpResponse
@@ -33,6 +34,9 @@ from .utils import (
     flash_validation_errors,
     get_action_scoped_uploads,
 )
+
+
+CASES_PER_PAGE = 10
 
 
 def _case_queryset_for_user(user):
@@ -362,16 +366,15 @@ def _selected_items_for_case_request(request, case):
 @require_http_methods(['GET'])
 def infection_cases_view(request):
     _autoclose_stale_cases()
-    cases = list(
-        _case_queryset_for_user(request.user)
-        .prefetch_related(
-            Prefetch('log_links__uploaded_log', queryset=UploadedLog.objects.defer('content')),
-            Prefetch('fixlist_links__fixlist', queryset=Fixlist.objects.defer('content')),
-            Prefetch('response_links__fixlist', queryset=Fixlist.objects.defer('content')),
-            'note_entries',
-            'extra_usernames',
-        )
+    cases_qs = _case_queryset_for_user(request.user).prefetch_related(
+        Prefetch('log_links__uploaded_log', queryset=UploadedLog.objects.defer('content')),
+        Prefetch('fixlist_links__fixlist', queryset=Fixlist.objects.defer('content')),
+        Prefetch('response_links__fixlist', queryset=Fixlist.objects.defer('content')),
+        'note_entries',
+        'extra_usernames',
     )
+    page_obj = Paginator(cases_qs, CASES_PER_PAGE).get_page(request.GET.get('page'))
+    cases = list(page_obj.object_list)
 
     for case in cases:
         case.extra_names = [row.username for row in case.extra_usernames.all()]
@@ -412,7 +415,7 @@ def infection_cases_view(request):
             ]
         )
 
-    return render(request, 'infection_cases.html', {'cases': cases})
+    return render(request, 'infection_cases.html', {'cases': cases, 'page_obj': page_obj})
 
 
 @login_required
@@ -851,6 +854,13 @@ def infection_case_set_status_view(request, case_id):
         # The case page's status button returns there; the list's to the list.
         if request.POST.get('return_to') == 'case':
             return redirect('view_infection_case', case_id=infection_case.case_id)
+        # The list's buttons carry their page so the toggle lands back on it.
+        try:
+            page = int(request.POST.get('page') or '')
+        except ValueError:  # junk, or digits int() rejects ('²', 5000 digits)
+            page = 1
+        if page > 1:
+            return redirect(f"{reverse('infection_cases')}?page={page}")
         return redirect('infection_cases')
 
     old_status = infection_case.status

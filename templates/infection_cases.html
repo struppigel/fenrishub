@@ -52,7 +52,7 @@
             <div style="flex: 1;">
                 <div class="fixlist-title">{{ case.case_id }} | {{ case.username }}{% if case.extra_names %} <span class="muted" title="{{ case.extra_names|join:', ' }}">(+{{ case.extra_names|length }})</span>{% endif %}</div>
                 <div class="fixlist-meta">
-                    items {{ case.item_count }} | created {{ case.created_at|date:"Y-m-d H:i" }} | last activity {{ case.last_activity|date:"Y-m-d H:i" }} | status <form method="post" action="{% url 'infection_case_set_status' case.case_id %}" class="case-status-form">{% csrf_token %}<input type="hidden" name="status" value="{% if case.status == 'open' %}closed{% else %}open{% endif %}"><button type="submit" class="{% if case.status == 'open' %}case-status-open{% else %}case-status-closed{% endif %}" title="{% if case.status == 'open' %}close{% else %}reopen{% endif %} case">{{ case.get_status_display|lower }}</button></form>{% if case.is_training %} | <span style="color: var(--la-status-i);">observe</span>{% endif %}
+                    items {{ case.item_count }} | created {{ case.created_at|date:"Y-m-d H:i" }} | last activity {{ case.last_activity|date:"Y-m-d H:i" }} | status <form method="post" action="{% url 'infection_case_set_status' case.case_id %}" class="case-status-form">{% csrf_token %}<input type="hidden" name="page" value="{{ page_obj.number }}"><input type="hidden" name="status" value="{% if case.status == 'open' %}closed{% else %}open{% endif %}"><button type="submit" class="{% if case.status == 'open' %}case-status-open{% else %}case-status-closed{% endif %}" title="{% if case.status == 'open' %}close{% else %}reopen{% endif %} case">{{ case.get_status_display|lower }}</button></form>{% if case.is_training %} | <span style="color: var(--la-status-i);">observe</span>{% endif %}
                 </div>
             </div>
             <div class="fixlist-actions">
@@ -62,6 +62,8 @@
             </div>
         </div>
         {% endfor %}
+
+        {% include "partials/pagination.html" %}
     {% else %}
         <div class="info-box">no infection cases yet.</div>
     {% endif %}

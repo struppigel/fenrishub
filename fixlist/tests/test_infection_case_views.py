@@ -14,7 +14,7 @@ from ..models import (
     InfectionCaseResponse,
     UploadedLog,
 )
-from ..views.infection_cases import _build_case_timeline
+from ..views.infection_cases import CASES_PER_PAGE, _build_case_timeline
 from ..views.utils import _autoclose_stale_cases, _close_stale_cases
 
 
@@ -1828,3 +1828,77 @@ class ClosingCaseHidesFixlistsTests(TestCase):
         case = self._case(status=InfectionCase.STATUS_CLOSED)
 
         self.assertEqual(_close_stale_cases([case.pk], cutoff), 0)
+
+
+class InfectionCaseListPaginationTests(TestCase):
+    def setUp(self):
+        self.user = User.objects.create_user(username='alice', password='password123')
+        self.client.login(username='alice', password='password123')
+
+    def _cases(self, count):
+        """Cases created a minute apart, oldest first, so list order is fixed."""
+        now = timezone.now()
+        cases = []
+        for i in range(count):
+            case = InfectionCase.objects.create(owner=self.user, username=f'user{i}')
+            InfectionCase.objects.filter(pk=case.pk).update(created_at=now - timedelta(minutes=count - i))
+            cases.append(case)
+        return cases
+
+    def _listed_ids(self, response):
+        return [case.case_id for case in response.context['cases']]
+
+    def test_first_page_shows_newest_cases_and_second_page_the_rest(self):
+        cases = self._cases(CASES_PER_PAGE + 1)
+
+        first = self.client.get(reverse('infection_cases'))
+        second = self.client.get(reverse('infection_cases'), {'page': 2})
+
+        newest_first = [case.case_id for case in reversed(cases)]
+        self.assertEqual(self._listed_ids(first), newest_first[:CASES_PER_PAGE])
+        self.assertEqual(self._listed_ids(second), [cases[0].case_id])
+        self.assertContains(first, 'class="pagination"')
+        self.assertContains(first, '?page=2')
+
+    def test_single_page_has_no_pagination(self):
+        self._cases(CASES_PER_PAGE)
+
+        response = self.client.get(reverse('infection_cases'))
+
+        self.assertEqual(len(self._listed_ids(response)), CASES_PER_PAGE)
+        self.assertNotContains(response, 'class="pagination"')
+
+    def test_invalid_or_out_of_range_page_falls_back(self):
+        cases = self._cases(CASES_PER_PAGE + 1)
+
+        junk = self.client.get(reverse('infection_cases'), {'page': 'abc'})
+        too_far = self.client.get(reverse('infection_cases'), {'page': 99})
+
+        self.assertEqual(junk.status_code, 200)
+        self.assertEqual(len(self._listed_ids(junk)), CASES_PER_PAGE)
+        self.assertEqual(too_far.status_code, 200)
+        self.assertEqual(self._listed_ids(too_far), [cases[0].case_id])
+
+    def test_status_form_carries_current_page(self):
+        cases = self._cases(CASES_PER_PAGE + 1)
+
+        content = self.client.get(reverse('infection_cases'), {'page': 2}).content.decode()
+
+        form = content.split(reverse('infection_case_set_status', args=[cases[0].case_id]))[1].split('</form>')[0]
+        self.assertIn('name="page" value="2"', form)
+
+    def test_status_toggle_returns_to_the_listing_page(self):
+        case = self._cases(1)[0]
+        url = reverse('infection_case_set_status', args=[case.case_id])
+
+        on_page_two = self.client.post(url, {'status': 'closed', 'page': '2'})
+        without_page = self.client.post(url, {'status': 'open'})
+        junk_pages = [
+            self.client.post(url, {'status': 'closed', 'page': junk})
+            for junk in ['2; drop', '-3', '²', '9' * 5000]
+        ]
+
+        self.assertRedirects(on_page_two, reverse('infection_cases') + '?page=2', fetch_redirect_response=False)
+        self.assertRedirects(without_page, reverse('infection_cases'))
+        for junk_page in junk_pages:
+            self.assertRedirects(junk_page, reverse('infection_cases'))
