@@ -275,14 +275,19 @@ def _spor_flagged_paths(bodies, detections):
             continue
         cut = body.find(spor_log.FLAGS_MARK)
         loud = cut != -1 and any(flag not in spor_log.QUIET_FLAGS for flag in body[cut:].split()[1:])
-        if (in_summary or loud) and cut != -1 and spor_log.SYNTAX_FLAG in body[cut:].split():
+        line_flags = body[cut:].split() if cut != -1 else []
+        if (in_summary or loud) and (spor_log.SYNTAX_FLAG in line_flags or spor_log.DECEPTIVE_FLAG in line_flags):
             # A path made to look like log text: only the whole path FILES lists counts.
+            # Spor 0.16.0's !deceptive-name is that only when its why: says so; else it
+            # is resolved the same way and, unresolved, read like any line.
             if known is None:
                 known = spor_log.known_paths(bodies)
             item = spor_log.split_item(body.strip(), known)
             if item.resolved:
                 flagged.add(normalized_path(item.item))
-            continue
+                continue
+            if spor_log.log_syntax_line(bodies, index):
+                continue
         if in_summary or loud:
             text = body if cut == -1 else body[:cut]
             # Defender lines name the process that touched the file: not flagged itself.

@@ -114,6 +114,12 @@ def worst_tier(flags):
     return next((tier for tier in FLAG_TIERS if tier in tiers), '')
 # A path made to look like log text (" => ", "[gone]"): its line cannot be split as usual.
 SYNTAX_FLAG = '!log-syntax-in-name'
+# Spor 0.16.0 merged !log-syntax-in-name (and !RLO, !invisible-char,
+# !double-extension, ...) into !deceptive-name; a "why:" sub-line under the
+# item says which. Its path is resolved against FILES like the old flag's
+# (it may be one made to look like log text); log_syntax_line reads the why:.
+DECEPTIVE_FLAG = '!deceptive-name'
+LOG_SYNTAX_WHY = 'made to look like log text'
 # SUMMARY lines that write their flags after a double blank, without "<====":
 # "[Prefetch] C:\...\x.pdf.lnk  !double-extension  (loaded by C:\...\host.exe)",
 # also followed by a comma or a single blank and more text (Spor 0.6.x:
@@ -179,12 +185,16 @@ _SOFTWARE_FOLDER_RE = re.compile(r'(?:^|; )folder ([^;]{1,400})')
 # target from its shell items when it differs; Spor 0.8.0: "group:" the first
 # folder of a drop folder's group, so the members link to it; a task's further
 # actions, "action: C:\x.exe [unsigned] => arguments ...").
+# Spor 0.16.0: "then: <time> [NEW] <path>", what followed a bare tool typed in
+# the Run dialog within 2 minutes (a ClickFix chain's dropped scripts).
 _PATH_SUB_KEYS = frozenset({
     'loaded', 'path', 'target', 'entry', 'files', 'dll', 'module', 'script',
-    'argument file', 'icon file', 'item list target', 'group', 'action',
+    'argument file', 'icon file', 'item list target', 'group', 'action', 'then',
 })
-# REMOTE ACCESS "[RMM folder]" lines (Spor 0.6.0): "exe: <path>", "file: <time> <path>".
-_REMOTE_PATH_SUB_KEYS = frozenset({'exe', 'file'})
+# REMOTE ACCESS "[RMM folder]" lines (Spor 0.6.0): "exe: <path>", "file: <time> <path>";
+# Spor 0.16.0: "program: <path>", a remote tool's other programs (a rebranded
+# ControlR's svrhost.exe), "package: <time> <path>", what Action1 deployed.
+_REMOTE_PATH_SUB_KEYS = frozenset({'exe', 'file', 'program', 'package'})
 # PATCHED APPS (Spor 0.14.0): "program: <path> [status]", the Electron app's
 # program, and "folder: <path>\", a resources\app folder Electron loads before
 # app.asar (elsewhere both are details PERSISTENCE and SOFTWARE fold into their line).
@@ -398,8 +408,11 @@ def _split_item(body, known):
         item.tags = ' '.join(item.tag_list)
         text = text[m.end():]
     item.text = text
-    if SYNTAX_FLAG in item.flags:
-        item.untrusted = True
+    syntax = SYNTAX_FLAG in item.flags
+    if syntax or DECEPTIVE_FLAG in item.flags:
+        # !deceptive-name (Spor 0.16.0) covers other names too (a double
+        # extension): unresolved, its line is split as usual and trusted.
+        item.untrusted = syntax
         path = resolve_item_path(text, known) if known else ''
         if path:
             item.resolved = True
@@ -520,6 +533,28 @@ def _subsection_title(stripped):
 def is_sub_line(body):
     """`body` is an indented "key: value" line (it belongs to the item above)."""
     return _sub_line(body) is not None
+
+
+def log_syntax_line(lines, index):
+    """Whether the item line lines[index] has a path made to look like log
+    text (" => ", "[gone]"): !log-syntax-in-name (up to Spor 0.15), or
+    !deceptive-name with a "why:" sub-line that says so (0.16.0+)."""
+    body = _body(lines[index])
+    cut = body.find(FLAGS_MARK)
+    if cut == -1:
+        return False
+    flags = body[cut + len(FLAGS_MARK):].split()
+    if SYNTAX_FLAG in flags:
+        return True
+    if DECEPTIVE_FLAG not in flags:
+        return False
+    for raw in lines[index + 1:index + 1 + 2 * MAX_EXTRA]:
+        sub = _sub_line(_body(raw))
+        if sub is None:
+            break
+        if sub[0] == 'why' and LOG_SYNTAX_WHY in sub[1]:
+            return True
+    return False
 
 
 # ---------------------------------------------------------------------------

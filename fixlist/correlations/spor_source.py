@@ -122,6 +122,8 @@ def _spor_entries(upload_ids, index, spor_logs=None, facts=None):
 
 # Sections whose lines name a registry value in FRST's shape (Spor 0.15.0).
 _SETTING_SECTIONS = frozenset({spor_log.SECTION_DEFENDER, spor_log.SECTION_SUMMARY, spor_log.SECTION_TIMELINE})
+# The flag of a hidden-exclusions line: Spor 0.15.0's own, Spor 0.16.0's merged one.
+HIDDEN_EXCLUSIONS_FLAGS = frozenset({'!hidden-exclusions', '!defender-tampered'})
 
 
 def _registry_setting_entries(upload_id, lines, index, known):
@@ -135,7 +137,9 @@ def _registry_setting_entries(upload_id, lines, index, known):
         if title == spor_log.SECTION_DEFENDER:
             key = registry_value_key(item.item) if item.tag_list == ['setting'] else ''
         else:
-            key = registry_value_key_in(item.text) if '!hidden-exclusions' in item.flags else ''
+            # Spor 0.16.0 merged !hidden-exclusions into !defender-tampered; only a
+            # line that writes a registry value in FRST's shape has a key.
+            key = registry_value_key_in(item.text) if HIDDEN_EXCLUSIONS_FLAGS.intersection(item.flags) else ''
         if not key:
             continue
         text, extra = spor_log.as_written(lines, line_no)
@@ -720,7 +724,9 @@ def _loaded_links(loaded_files, index, by_line):
 _ROOT_THUMBPRINT_RE = re.compile(r'(?:^|; )thumbprint ([0-9A-Fa-f]{40})(?=;|$)')
 # The flags of a root certificate line (Spor Security.RootFlag): an older custom
 # root, one added in the time window, one named like Windows' own.
-ROOT_CERT_FLAGS = frozenset({'!custom-root', '!root-cert', '!fake-root'})
+# Spor 0.16.0 merged !fake-root into !poses-as: a line counts only with a
+# "thumbprint" (_ROOT_THUMBPRINT_RE), which program lines do not have.
+ROOT_CERT_FLAGS = frozenset({'!custom-root', '!root-cert', '!fake-root', '!poses-as'})
 
 
 def _cert_links(upload_id, lines, known, index):

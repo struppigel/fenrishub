@@ -892,10 +892,11 @@ def _spor_flag_tokens(flags_text):
 _SPOR_TAG_CLASS = {'[11708]': 'hl-sev-w', '[1034]': 'hl-dim'}
 
 
-def _spor_item_tokens(text, files=False, defender=False, section=''):
+def _spor_item_tokens(text, files=False, defender=False, section='', syntax=False):
     """Tokens of an item line: time, [tags], the item, status, details, flags.
-    A !log-syntax-in-name line (a path made to look like log text) is shown
-    as written: no status or " => " in it is coloured as if it were real."""
+    A line whose path is made to look like log text (`syntax`:
+    spor_log.log_syntax_line) is shown as written: no status or " => " in it
+    is coloured as if it were real."""
     tokens = []
     m = _SPOR_TIME_RE.match(text)
     if m:
@@ -919,7 +920,7 @@ def _spor_item_tokens(text, files=False, defender=False, section=''):
         if text.startswith(' '):
             tokens.append(('', ' '))
             text = text[1:]
-    if spor_log.SYNTAX_FLAG in ' '.join(token for _cls, token in flag_tokens).split():
+    if syntax or spor_log.SYNTAX_FLAG in ' '.join(token for _cls, token in flag_tokens).split():
         return tokens + _inline(text) + flag_tokens
     if cut == -1 and section == spor_log.SECTION_SUMMARY:
         m = spor_log.INLINE_FLAG_RE.search(text)
@@ -1084,6 +1085,10 @@ def _highlight_spor(lines):
                 # hex in a host or path is no hash.
                 b.add(_mk(no, [('', lead), ('hl-key', key)] + _spor_url_tokens(rest), cr))
                 continue
+            if key == 'why:':
+                # Spor 0.16.0: why a flag that stands for several cases fired, as plain text
+                b.add(_mk(no, [('', lead), ('hl-key', key), ('hl-dim', rest)], cr))
+                continue
             tokens = _spor_item_tokens(rest, files, defender, section)
             if files and key == 'version:':
                 tokens = _spor_thumbprint_tokens(tokens, version_line=True)
@@ -1103,7 +1108,7 @@ def _highlight_spor(lines):
             tag_cls = 'hl-sev-w' if tag == '[suspicious]' else 'hl-accent'
             b.add(_mk(no, [('hl-dim', number), ('', gap), (tag_cls, tag), ('', gap2), ('', command)] + flag_tokens, cr))
             continue
-        tokens = _spor_item_tokens(body, files, defender, section)
+        tokens = _spor_item_tokens(body, files, defender, section, syntax=spor_log.log_syntax_line(lines, i))
         b.add(_mk(no, _spor_thumbprint_tokens(tokens) if files else tokens, cr))
         if section == spor_log.SECTION_SUMMARY:
             _spor_summary_item(b, no, _split_cr(unfolded[i])[0], profile)

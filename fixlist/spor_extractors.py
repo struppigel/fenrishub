@@ -339,6 +339,9 @@ def _item_path(item):
     return _clean_path(sl.path_at(item.rest))
 
 
+_TIMED_VALUE_RE = re.compile(r'^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d ')
+
+
 def line_path(text, *, sub_line=None):
     """The one path a stripped Spor line names, '' for none: an item line's
     item, else its target; a sub-line's value ("loaded: C:\\x.dll"). With
@@ -348,7 +351,13 @@ def line_path(text, *, sub_line=None):
         sub_line = bool(_SUB_RE.match(text))
     if sub_line:
         m = _SUB_RE.match(text)
-        return _clean_path(sl.path_at(sl.unquote_tail(m.group(2) or ''))) if m else ''
+        if not m:
+            return ''
+        value = sl.unquote_tail(m.group(2) or '')
+        if _TIMED_VALUE_RE.match(value):
+            # "then: <time> [NEW] <path>" (Spor 0.16.0), "file: <time> <path>": an item line's shape
+            return _item_path(split(value))
+        return _clean_path(sl.path_at(value))
     if not _is_item_text(text):
         return ''
     return _item_path(split(text))
@@ -356,9 +365,11 @@ def line_path(text, *, sub_line=None):
 
 # Sub-lines that name another file than their entry's: items of their own.
 # (A FILES line's "file: md5 ...; size ..." names no path, and is a detail.)
+# Spor 0.16.0: "then:" a file that followed a Run dialog command (ClickFix),
+# "package:" a package Action1 deployed (REMOTE ACCESS).
 _OTHER_FILE_KEYS = frozenset({
     'file', 'process', 'resource', 'dll', 'module', 'loaded', 'path', 'script', 'files', 'folder',
-    'action', 'exe', 'icon file', 'argument file', 'item list target', 'group',
+    'action', 'exe', 'icon file', 'argument file', 'item list target', 'group', 'then', 'package',
 })
 
 
