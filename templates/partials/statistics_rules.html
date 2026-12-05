@@ -1,0 +1,155 @@
+{% comment %}
+The rules tab of the statistics page (views/statistics_rules.py).
+Context: `rules` = rules_stats(...), plus `granularity`.
+{% endcomment %}
+<div class="stats-cards">
+    <div class="stats-card">
+        <div class="stats-card-label">enabled rules</div>
+        <div class="stats-card-value">{{ rules.headline.total }}</div>
+    </div>
+    <div class="stats-card malware">
+        <div class="stats-card-label">malware (B)</div>
+        <div class="stats-card-value">{{ rules.headline.malware }}</div>
+    </div>
+    <div class="stats-card pup">
+        <div class="stats-card-label">pup (P)</div>
+        <div class="stats-card-value">{{ rules.headline.pup }}</div>
+    </div>
+    <div class="stats-card">
+        <div class="stats-card-label">clean (C)</div>
+        <div class="stats-card-value">{{ rules.headline.clean }}</div>
+    </div>
+    <div class="stats-card">
+        <div class="stats-card-label">disabled</div>
+        <div class="stats-card-value">{{ rules.headline.disabled }}</div>
+    </div>
+    <div class="stats-card">
+        <div class="stats-card-label">added in range</div>
+        <div class="stats-card-value">{{ rules.headline.added }}</div>
+    </div>
+</div>
+<div class="stats-tag-note">
+    The shared rule set: the enabled rules of helpers in shared mode, which unassigned logs and these statistics are analyzed with.
+    Private rule sets are not counted. Disabled counts the shared helpers' rules that are switched off.
+</div>
+
+{% if not rules.headline.total %}
+<div class="info-box">the shared rule set has no enabled rules.</div>
+{% else %}
+<div class="stats-section">
+    <h3>rules by status</h3>
+    <div class="stats-grid-two">
+        <table class="stats-table">
+            <thead><tr><th>status</th><th class="num">rules</th><th class="num">%</th></tr></thead>
+            <tbody>
+                {% for row in rules.statuses %}
+                <tr><td>{{ row.key }} - {{ row.label }}</td><td class="num">{{ row.count }}</td><td class="num">{{ row.pct }}</td></tr>
+                {% endfor %}
+            </tbody>
+        </table>
+        <div class="stats-chart-wrap">
+            <canvas id="rulesStatusChart"></canvas>
+        </div>
+    </div>
+</div>
+
+<div class="stats-section">
+    <h3>rules by match type, priority and shape</h3>
+    <div class="stats-grid-three">
+        <table class="stats-table">
+            <thead><tr><th>match type</th><th class="num">rules</th><th class="num">%</th></tr></thead>
+            <tbody>
+                {% for row in rules.match_types %}
+                <tr><td>{{ row.label }}</td><td class="num">{{ row.count }}</td><td class="num">{{ row.pct }}</td></tr>
+                {% endfor %}
+            </tbody>
+        </table>
+        <table class="stats-table">
+            <thead><tr><th>priority</th><th class="num">rules</th><th class="num">%</th></tr></thead>
+            <tbody>
+                {% for row in rules.priorities %}
+                <tr><td>{{ row.label }}</td><td class="num">{{ row.count }}</td><td class="num">{{ row.pct }}</td></tr>
+                {% endfor %}
+            </tbody>
+        </table>
+        <table class="stats-table">
+            <thead><tr><th>shape</th><th class="num">rules</th><th class="num">%</th></tr></thead>
+            <tbody>
+                {% for row in rules.shapes %}
+                <tr><td>{{ row.label }}</td><td class="num">{{ row.count }}</td><td class="num">{{ row.pct }}</td></tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</div>
+
+<div class="stats-section">
+    <h3>rules per contributor</h3>
+    <table class="stats-table">
+        <thead>
+            <tr>
+                <th>owner</th><th class="num">rules</th>
+                {% for code in rules.owner_status_columns %}<th class="num">{{ code }}</th>{% endfor %}
+                <th class="num">other</th><th class="num">added in range</th>
+            </tr>
+        </thead>
+        <tbody>
+            {% for row in rules.owners %}
+            <tr>
+                <td>{{ row.username }}</td><td class="num">{{ row.total }}</td>
+                {% for count in row.statuses %}<td class="num">{{ count }}</td>{% endfor %}
+                <td class="num">{{ row.other }}</td><td class="num">{{ row.added }}</td>
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+</div>
+
+<div class="stats-section">
+    <h3>rules by source</h3>
+    <div class="stats-tag-note">
+        Rules saved in Fenris are named after where they were saved and by whom (analyzer-persist: from the log analyzer,
+        web-add-rule: from the rule form, api: through the API); every other source is an imported rule list.
+    </div>
+    <div class="stats-grid-two">
+        <table class="stats-table">
+            <thead><tr><th>origin</th><th class="num">rules</th><th class="num">%</th></tr></thead>
+            <tbody>
+                {% for row in rules.origins %}
+                <tr><td>{{ row.label }}</td><td class="num">{{ row.count }}</td><td class="num">{{ row.pct }}</td></tr>
+                {% endfor %}
+            </tbody>
+        </table>
+        <table class="stats-table">
+            <thead><tr><th>source</th><th class="num">rules</th><th class="num">%</th></tr></thead>
+            <tbody>
+                {% for row in rules.sources %}
+                <tr><td>{% if row.other %}<em>{{ row.label }}</em>{% else %}{{ row.label }}{% endif %}</td><td class="num">{{ row.count }}</td><td class="num">{{ row.pct }}</td></tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</div>
+
+<div class="stats-section">
+    <h3>rules added per {{ granularity }}</h3>
+    <div class="stats-tag-note">
+        Counts today's enabled rules by when they were created: rules deleted or switched off since are not counted.
+        The performance tab shows the enabled rule count recorded with each scan.
+    </div>
+    {% if rules.headline.added %}
+    <div class="stats-chart-wrap">
+        <canvas id="rulesAddedChart"></canvas>
+    </div>
+    {% else %}
+    <div class="info-box">no rules of the shared set were added in the selected range.</div>
+    {% endif %}
+</div>
+
+<div class="stats-section">
+    <h3>rule count per {{ granularity }}</h3>
+    <div class="stats-chart-wrap">
+        <canvas id="rulesTotalChart"></canvas>
+    </div>
+</div>
+{% endif %}

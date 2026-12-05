@@ -13,8 +13,16 @@ Resolution rules:
     'shared'.
 """
 
+from django.db.models import Q
+
 SHARED_RULE_SET_KEY = 'shared'
 PRIVATE_PREFIX = 'private:'
+
+
+def shared_rule_owners_q() -> Q:
+    """Rules whose owner feeds the shared set: owners in shared mode and owners
+    without a profile row (the rule_owner_fallback system user, historical accounts)."""
+    return Q(owner__fenris_profile__rule_set_mode=SHARED_RULE_SET_KEY) | Q(owner__fenris_profile__isnull=True)
 
 
 def resolve_user_rule_set_key(user) -> str:

@@ -49,13 +49,15 @@ def _oldest_data_date():
     return timezone.localdate(min(oldest)) if oldest else None
 
 
-def _resolve_range(request):
+def _resolve_range(request, oldest_tab_date=None):
     """The (start, end) dates and datetimes to show, kept to days that can hold data.
 
     Dates come from the URL, and every day of the range costs memory in the
     charts, so the range never reaches past today or before the oldest data -
     except that the default 30-day window always stays whole. `all=1` asks for
-    everything from the oldest data on.
+    everything from the oldest data on. A tab whose data can be older than
+    the upload and fixlist snapshots (the rules tab) passes its own oldest
+    date in `oldest_tab_date`.
     """
     today = timezone.localdate()
     default_start = today - timedelta(days=DEFAULT_RANGE_DAYS - 1)
@@ -68,7 +70,7 @@ def _resolve_range(request):
         start_date, end_date = end_date, start_date
 
     window_start = end_date - timedelta(days=DEFAULT_RANGE_DAYS - 1)
-    oldest = _oldest_data_date()
+    oldest = min((day for day in (_oldest_data_date(), oldest_tab_date) if day is not None), default=None)
     floor = min(oldest, window_start) if oldest is not None else window_start
     if request.GET.get('all') == '1':
         start_date, end_date = floor, today
@@ -342,9 +344,10 @@ TAB_LOGS = 'logs'
 TAB_USERS = 'users'
 TAB_CENTRALBOX = 'centralbox'
 TAB_PERFORMANCE = 'performance'
-TABS = (TAB_LOGS, TAB_USERS, TAB_CENTRALBOX, TAB_PERFORMANCE)
+TAB_RULES = 'rules'
+TABS = (TAB_LOGS, TAB_USERS, TAB_CENTRALBOX, TAB_PERFORMANCE, TAB_RULES)
 # Tabs without the tag chart: they carry its choices along unchanged.
-TABS_WITHOUT_TAGS = (TAB_CENTRALBOX, TAB_PERFORMANCE)
+TABS_WITHOUT_TAGS = (TAB_CENTRALBOX, TAB_PERFORMANCE, TAB_RULES)
 
 
 def _stat_querysets(log_range):
@@ -385,8 +388,13 @@ def _tag_context(tag_stats, tag_categories, selected_tag_category, picked_tag_id
 @login_required
 @require_http_methods(['GET'])
 def statistics_view(request):
-    start_date, end_date, start_dt, end_dt = _resolve_range(request)
     tab = request.GET.get('tab') if request.GET.get('tab') in TABS else TAB_LOGS
+    oldest_tab_date = None
+    if tab == TAB_RULES:
+        from .statistics_rules import oldest_rule_date
+
+        oldest_tab_date = oldest_rule_date()
+    start_date, end_date, start_dt, end_dt = _resolve_range(request, oldest_tab_date)
     tz = timezone.get_current_timezone()
     granularity = _granularity(start_date, end_date)
     axis = _bucket_axis(start_date, end_date, granularity)
@@ -402,6 +410,10 @@ def statistics_view(request):
             from .statistics_centralbox import centralbox_stats
 
             context['cb'] = centralbox_stats(start_dt, end_dt, axis, granularity, tz)
+        elif tab == TAB_RULES:
+            from .statistics_rules import rules_stats
+
+            context['rules'] = rules_stats(start_dt, end_dt, axis, granularity, tz)
         else:
             from .statistics_performance import performance_stats
 

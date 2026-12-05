@@ -101,6 +101,13 @@
         align-items: start;
     }
 
+    .stats-grid-three {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+        gap: 16px;
+        align-items: start;
+    }
+
     .stats-chart-wrap {
         position: relative;
         background: var(--la-bg-2);
@@ -177,6 +184,7 @@
         <a class="panel-tab{% if tab == 'users' %} tab-active{% endif %}" href="{% url 'statistics' %}?tab=users&amp;start={{ start_date }}&amp;end={{ end_date }}{% if carry_query %}&amp;{{ carry_query }}{% endif %}"{% if tab == 'users' %} aria-current="page"{% endif %}>users</a>
         <a class="panel-tab{% if tab == 'centralbox' %} tab-active{% endif %}" href="{% url 'statistics' %}?tab=centralbox&amp;start={{ start_date }}&amp;end={{ end_date }}{% if carry_query %}&amp;{{ carry_query }}{% endif %}"{% if tab == 'centralbox' %} aria-current="page"{% endif %}>centralbox</a>
         <a class="panel-tab{% if tab == 'performance' %} tab-active{% endif %}" href="{% url 'statistics' %}?tab=performance&amp;start={{ start_date }}&amp;end={{ end_date }}{% if carry_query %}&amp;{{ carry_query }}{% endif %}"{% if tab == 'performance' %} aria-current="page"{% endif %}>performance</a>
+        <a class="panel-tab{% if tab == 'rules' %} tab-active{% endif %}" href="{% url 'statistics' %}?tab=rules&amp;start={{ start_date }}&amp;end={{ end_date }}{% if carry_query %}&amp;{{ carry_query }}{% endif %}"{% if tab == 'rules' %} aria-current="page"{% endif %}>rules</a>
     </nav>
 
     <form method="get" class="stats-range-form">
@@ -186,7 +194,7 @@
         {% for name, value in carry_params %}<input type="hidden" name="{{ name }}" value="{{ value }}">{% endfor %}
         <button type="submit">apply</button>
         <a href="{% url 'statistics' %}{% if tab != 'logs' %}?tab={{ tab }}{% endif %}"><button type="button">reset</button></a>
-        <a href="{% url 'statistics' %}?all=1{% if tab != 'logs' %}&amp;tab={{ tab }}{% endif %}{% if carry_query %}&amp;{{ carry_query }}{% endif %}"><button type="button" title="everything from the first upload or fixlist on">all time</button></a>
+        <a href="{% url 'statistics' %}?all=1{% if tab != 'logs' %}&amp;tab={{ tab }}{% endif %}{% if carry_query %}&amp;{{ carry_query }}{% endif %}"><button type="button" title="everything from the oldest data on">all time</button></a>
         <span style="font-size: 12px; color: var(--la-text-muted);">showing {{ start_date }} &rarr; {{ end_date }}</span>
     </form>
 
@@ -196,6 +204,8 @@
     {% include "partials/statistics_centralbox.html" %}
     {% elif tab == 'performance' %}
     {% include "partials/statistics_performance.html" %}
+    {% elif tab == 'rules' %}
+    {% include "partials/statistics_rules.html" %}
     {% elif tab == 'users' %}
     {% include "partials/statistics_users.html" %}
     {% else %}
@@ -313,6 +323,10 @@
 {{ perf.speed_series|json_script:"data-perf-speed-series" }}
 {{ perf.type_series|json_script:"data-perf-type-series" }}
 {{ perf.rule_series|json_script:"data-perf-rule-series" }}
+{% elif tab == 'rules' %}
+{{ rules.statuses|json_script:"data-rules-statuses" }}
+{{ rules.added_series|json_script:"data-rules-added-series" }}
+{{ rules.total_series|json_script:"data-rules-total-series" }}
 {% elif tab == 'users' %}
 {{ users_series|json_script:"data-users-series" }}
 {{ logs_per_user.groups|json_script:"data-logs-per-user" }}
@@ -489,6 +503,27 @@
     seriesLineChart('perfSpeedChart', 'data-perf-speed-series', perfColor, { spanGaps: true });
     seriesLineChart('perfTypeChart', 'data-perf-type-series', null, { spanGaps: true });
     seriesLineChart('perfRuleChart', 'data-perf-rule-series', perfColor, { spanGaps: true, beginAtZero: false });
+
+    const ruleStatuses = readJson('data-rules-statuses') || [];
+    const statusColors = { 'B': colors.error, 'P': colors.warning, '!': colors.warning, 'A': colors.error, 'C': colors.primary, 'S': colors.info };
+    const rulesStatusCanvas = document.getElementById('rulesStatusChart');
+    if (rulesStatusCanvas && ruleStatuses.length) {
+        new Chart(rulesStatusCanvas, {
+            type: 'bar',
+            data: {
+                labels: ruleStatuses.map(r => r.key),
+                datasets: [{
+                    label: 'rules',
+                    data: ruleStatuses.map(r => r.count),
+                    backgroundColor: ruleStatuses.map(r => statusColors[r.key] || colors.muted),
+                    borderColor: ruleStatuses.map(r => statusColors[r.key] || colors.muted),
+                }],
+            },
+            options: { ...baseOptions, plugins: { legend: { display: false } } },
+        });
+    }
+    seriesLineChart('rulesAddedChart', 'data-rules-added-series');
+    seriesLineChart('rulesTotalChart', 'data-rules-total-series', () => colors.info, { beginAtZero: false });
 })();
 </script>
 {% endblock %}

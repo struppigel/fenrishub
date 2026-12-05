@@ -5,7 +5,7 @@ from datetime import datetime
 from typing import Iterable, NamedTuple
 
 from django.db import transaction
-from django.db.models import F, Q
+from django.db.models import F
 
 from . import frst_extractors as ex
 from . import log_layout, regex_bench, regex_engine, script_matcher
@@ -19,7 +19,7 @@ from .models import (
     ClassificationRule, FactRule, FactTagSource, ParsedFilepathExclusion, RuleCondition, SiteConfig,
     get_default_rule_owner_id, detect_log_type,
 )
-from .rule_sets import SHARED_RULE_SET_KEY, parse_rule_set_key
+from .rule_sets import SHARED_RULE_SET_KEY, parse_rule_set_key, shared_rule_owners_q
 from .status_types import (
     STATUS_PRECEDENCE,
     VALID_STATUSES,
@@ -1112,10 +1112,7 @@ def _rule_set_rules(model, rule_set_key: str = SHARED_RULE_SET_KEY):
     scope, scope_user_id = parse_rule_set_key(rule_set_key)
     if scope == 'private':
         return qs.filter(owner_id=scope_user_id)
-    return qs.filter(
-        Q(owner__fenris_profile__rule_set_mode=SHARED_RULE_SET_KEY)
-        | Q(owner__fenris_profile__isnull=True)
-    )
+    return qs.filter(shared_rule_owners_q())
 
 
 def _new_buckets(parsed_filepath_exclusions, regex_by_rule_id=None) -> dict:
