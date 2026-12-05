@@ -322,7 +322,6 @@
 {% elif tab == 'performance' %}
 {{ perf.speed_series|json_script:"data-perf-speed-series" }}
 {{ perf.type_series|json_script:"data-perf-type-series" }}
-{{ perf.rule_series|json_script:"data-perf-rule-series" }}
 {% elif tab == 'rules' %}
 {{ rules.statuses|json_script:"data-rules-statuses" }}
 {{ rules.added_series|json_script:"data-rules-added-series" }}
@@ -499,10 +498,9 @@
     seriesLineChart('cbUsageChart', 'data-cb-usage-series', cbColor);
 
     // Buckets without scans are gaps (null), bridged so a line stays readable.
-    const perfColor = (label) => ({ 'median': colors.primary, '90th percentile': colors.warning, 'enabled rules': colors.info })[label];
+    const perfColor = (label) => ({ 'median': colors.primary, '90th percentile': colors.warning })[label];
     seriesLineChart('perfSpeedChart', 'data-perf-speed-series', perfColor, { spanGaps: true });
     seriesLineChart('perfTypeChart', 'data-perf-type-series', null, { spanGaps: true });
-    seriesLineChart('perfRuleChart', 'data-perf-rule-series', perfColor, { spanGaps: true, beginAtZero: false });
 
     const ruleStatuses = readJson('data-rules-statuses') || [];
     const statusColors = { 'B': colors.error, 'P': colors.warning, '!': colors.warning, 'A': colors.error, 'C': colors.primary, 'S': colors.info };

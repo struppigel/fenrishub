@@ -1,12 +1,11 @@
 """The rules tab of the statistics page: what the shared rule set is made of.
 
 Counts the enabled rules of the shared rule set (the one unassigned logs and
-the stats snapshots are analyzed with; analyzer._rule_set_rules), so the total
-matches the performance tab's "enabled rules". Private rule sets are left out.
+the stats snapshots are analyzed with; analyzer._rule_set_rules). Private
+rule sets are left out.
 
 Rules are deleted for good, so nothing here can say what the set held on a
-past day: the growth charts count today's rules by when they were created. The
-performance tab's rule count, recorded with every scan, is the true history.
+past day: the growth charts count today's rules by when they were created.
 """
 
 from django.db.models import Count, Min

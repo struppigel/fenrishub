@@ -126,7 +126,6 @@ class TabTests(TestCase):
         self.assertEqual(len(median['data']), len(perf['speed_series']['days']))
         self.assertEqual([value for value in median['data'] if value is not None], [100.0])
         self.assertIsNone(median['data'][-1])
-        self.assertEqual([v for v in perf['rule_series']['series'][0]['data'] if v is not None], [100])
 
     def test_per_type_table_and_chart(self):
         for log_type in ('Spor', 'Spor', 'FRST', 'Addition', 'MAU', 'ESET', 'Malwarebytes'):

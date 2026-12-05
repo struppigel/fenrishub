@@ -47,7 +47,7 @@ def _speed(row):
 
 def performance_stats(start_dt, end_dt, axis, granularity, tz):
     """The performance tab's context: headline numbers, the speed per bucket
-    (overall and per log type), the rule count, a table per log type and the
+    (overall and per log type), a table per log type and the
     slowest scans in the range."""
     rows = [
         row for row in AnalysisTiming.objects.filter(created_at__range=(start_dt, end_dt)).values(
@@ -86,10 +86,6 @@ def performance_stats(start_dt, end_dt, axis, granularity, tz):
             {'label': 'median', 'data': per_bucket(lambda found: _median([r['speed'] for r in found]))},
             {'label': '90th percentile', 'data': per_bucket(lambda found: _percentile([r['speed'] for r in found], 0.9))},
         ],
-    }
-    rule_series = {
-        'days': days,
-        'series': [{'label': 'enabled rules', 'data': per_bucket(lambda found: max(r['rule_count'] for r in found))}],
     }
 
     by_type = {}
@@ -144,7 +140,6 @@ def performance_stats(start_dt, end_dt, axis, granularity, tz):
     return {
         'headline': headline,
         'speed_series': speed_series,
-        'rule_series': rule_series,
         'type_series': type_series,
         'types': type_rows,
         'slowest': slowest_rows,
