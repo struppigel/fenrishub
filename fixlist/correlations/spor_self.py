@@ -62,7 +62,11 @@ logger = logging.getLogger(__name__)
 # A typed key's prefix -> the match of the entries found through it.
 _TYPED_MATCHES = {'run': 'registry', 'svc': 'service', 'task': 'task', 'uninstall': 'uninstall', 'msi': 'msi',
                   # Spor 0.15.0: a registry value in FRST's shape (DEFENDER [setting], its SUMMARY / TIMELINE lines)
-                  'regval': 'registry'}
+                  'regval': 'registry',
+                  # spor_source._text_keys: an unpacked extension's id, an account, a WMI subscription, a TypeLib
+                  # registration, a typed command, a PowerShell history
+                  'ext': 'extension', 'account': 'account', 'wmi': 'wmi', 'typelib': 'registry', 'typed': 'typed',
+                  'pshistory': 'history'}
 # The links whose entries may give a line its status, and the statuses they may give.
 RATING_MATCHES = frozenset({None, MATCH_SAME_HASH, MATCH_SUMMARY, MATCH_SIGNED})
 SELF_STATUSES = frozenset({'B', 'P', '!'})

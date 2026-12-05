@@ -267,9 +267,12 @@ def _main_key(item, known=None, volumes=None):
 # Where a path starts in a SUMMARY finding's text ("service installed: X: C:\...",
 # "DLL side-loading: C:\...", "invalid signature: \\?\C:\..."), and how a path
 # with blanks ends there when FILES does not list it: at a file's extension or a
-# folder's backslash before " (", two blanks, ", " / "; ", " => " or the end.
+# folder's backslash before " (", two blanks, ", " / "; ", " => " or the end;
+# a path in parentheses also at the closing one ("16 incoming connections
+# (C:\...\Connections_incoming.txt)"), not one of a list ("(now 2: C:\a, C:\b)").
 _TEXT_PATH_START_RE = re.compile(r'(?:(?<=[\s(:])|^)(?:\\\\\?\\|\\\?\?\\)?[A-Za-z]:\\')
 _TEXT_PATH_END_RE = re.compile(r'^(.+?(?:\.[A-Za-z0-9]{1,8}|\\))(?= \(|  |, |; | => |$)')
+_TEXT_PATH_END_PAREN_RE = re.compile(r'^([^()]+?(?:\.[A-Za-z0-9]{1,8}|\\))(?=\)(?:[\s;,]|$))')
 
 
 def _text_path(text, known=None):
@@ -284,7 +287,10 @@ def _text_path(text, known=None):
         path = spor_log.resolve_item_path(rest, known)
         if path:
             return path
-    end = _TEXT_PATH_END_RE.match(rest)
+    end = None
+    if m.start() > 0 and text[m.start() - 1] == '(':
+        end = _TEXT_PATH_END_PAREN_RE.match(rest)
+    end = end or _TEXT_PATH_END_RE.match(rest)
     return end.group(1) if end else ''
 
 
@@ -293,7 +299,7 @@ def _text_path(text, known=None):
 # "service <name> (auto): ...", "task \<name>: ...", "installed program X,
 # key HKLM-x32\...\{GUID}", "... product code {GUID}".
 _SERVICE_INSTALLED_RE = re.compile(r'^service installed: (.{1,200}?): ')
-_SERVICE_START_RE = re.compile(r'^service (.{1,200}?) \((?:auto|demand|boot|system|manual|disabled|delayed[^)]{0,20})\): ')
+_SERVICE_START_RE = re.compile(r'^service (.{1,200}?) \((?:auto|demand|boot|system|manual|disabled|delayed[^)]{0,20}|\?)\): ')
 _TASK_ITEM_RE = re.compile(r'^task (\\.{1,300}?)(?: \(hidden\))?: ')
 _SOFTWARE_KEY_RE = re.compile(r'\bkey (HK[A-Z]{1,4}(?:-x32)?\\\.\.\.\\[^;,\r\n]{1,300}?)(?= => |; |, |$)')
 _PRODUCT_CODE_RE = re.compile(r'\bproduct code (\{[0-9A-Fa-f-]{36}\})')
@@ -301,7 +307,7 @@ _PRODUCT_CODE_RE = re.compile(r'\bproduct code (\{[0-9A-Fa-f-]{36}\})')
 # line, or the item of a line without one: "task \<name> created: <command>"),
 # "service <name> installed" (likewise; "service <name> (auto) changed").
 _TASK_EVENT_RE = re.compile(r'(?:^|; )task (\\.{1,300}?) (?:created|changed)(?=[;:]|$)')
-_SERVICE_EVENT_RE = re.compile(r'(?:^|; )service (.{1,200}?)(?: \([a-z ]{1,20}\))? (?:installed|changed)(?=[;:]|$)')
+_SERVICE_EVENT_RE = re.compile(r'(?:^|; )service (.{1,200}?)(?: \((?:[a-z ]{1,20}|\?)\))? (?:installed|changed)(?=[;:]|$)')
 
 
 def _entry_keys(text):
@@ -467,9 +473,13 @@ def _detail_line(item, main, candidates):
         return (next((c for c in timeline if c[2].text == item.text), None)
                 or next((c for c in timeline if main and c[3] == main), None))
     named = [c for c in candidates if word and c[1].lower().startswith(word)]
+    # A Defender detection without a file ("Defender detected: X => +3 more
+    # times since ...") sums up the line of its time with the same threat.
+    threat = spor_log.defender_threat(item.item)
     for group in (named, candidates):
         found = next((c for c in group if main and c[3] == main), None) or next(
-            (c for c in group if c[2].text == item.text), None)
+            (c for c in group if c[2].text == item.text), None) or next(
+            (c for c in group if threat and not main and spor_log.defender_threat(c[2].item) == threat), None)
         if found:
             return found
     return None
@@ -503,18 +513,40 @@ def _install_entries(upload_id, lines, known, index):
             )
 
 
+# The process of a Defender line ("...; process C:\x\a.exe"): a behavior
+# detection ([1015]) names no file, only the process that behaved. Spor 0.18.0
+# says when the process was Spor itself: "process D:\Spor.exe (Spor: Defender
+# caught the file while Spor read it)".
+_DEFENDER_PROCESS_RE = re.compile(r'(?:^|; )process ([A-Za-z]:\\[^;]{1,400}?)(?: \(Spor: [^()]{1,120}\))?(?=;|$)')
+
+
 def _defender_event_entries(upload_id, lines, known, index):
-    """Every Defender event line under the files it names: iter_defender_detections
-    keeps one line per file and threat (the action taken), the others
-    (the detection before it) are lines about the file too."""
+    """Every Defender event line (DEFENDER, and TIMELINE's [DEF] lines) under the
+    files it names: iter_defender_detections keeps one line per file and threat
+    (the action taken), the others (the detection before it, the timeline's
+    copy) are lines about the file too. A line that names no file is a mention
+    of its process (informational: the process may only have touched it)."""
     indexed = {entry.get('line_no') for entries in index.values() for entry in entries
                if entry.get('kind') == 'detection'}
     volumes = spor_log.device_volumes(lines)
     for no, title, item in spor_log.iter_section_items(lines, known):
-        threat = spor_log.defender_threat(item.item) if title == spor_log.SECTION_DEFENDER else ''
+        defender = title == spor_log.SECTION_DEFENDER or (
+            title == spor_log.SECTION_TIMELINE and 'DEF' in item.tags.split())
+        threat = spor_log.defender_threat(item.item) if defender else ''
         if not threat or no in indexed:
             continue
-        for path in spor_log.defender_paths(item.rest, volumes):
+        paths = spor_log.defender_paths(item.rest, volumes)
+        if not paths:
+            m = _DEFENDER_PROCESS_RE.search(item.rest)
+            key = _path_key(m.group(1).strip()) if m else ''
+            if key:
+                text, extra = spor_log.as_written(lines, no)
+                entry = _plain_mention(upload_id, LOG_TYPE_SPOR, no, text, 'process', file_name(m.group(1).strip()),
+                                       section=title, time=item.time, tags=item.tags, extra=extra)
+                entry['flags'] = item.flags[:10]
+                index.setdefault(key, []).append(entry)
+            continue
+        for path in paths:
             key = normalized_path(path)
             if not key:
                 continue
@@ -576,6 +608,256 @@ def _event_entries(upload_id, lines, known, index):
             entry['flags'] = item.flags[:10]
         for key in keys:
             index.setdefault(key, []).append(entry)
+
+
+# ---------------------------------------------------------------------------
+# Lines that name a file, folder or entry in their text, not as their item
+# (the reviewed Spor 0.12 to 0.17 logs of December 2026): Defender exclusions,
+# MPLog records, unpacked extensions, accounts, WMI subscriptions, TypeLib
+# registrations, Run dialog / address bar entries, PowerShell histories.
+# ---------------------------------------------------------------------------
+
+# "Defender exclusion added or changed: HKLM\SOFTWARE\(Policies\)Microsoft\Windows
+# Defender\Exclusions\Paths\C:\x = 0x0" (5007, in DEFENDER, TIMELINE and SUMMARY);
+# Spor 0.18.0 folds one item's lines in SUMMARY: "Defender exclusions added or
+# changed: C:\x\a.exe (Paths, Processes, Processes by name, Paths (policy))".
+_EXCLUSION_VALUE_RE = re.compile(
+    r'Defender exclusion (?:added or changed|removed): (?:HKLM|HKEY_LOCAL_MACHINE)\\SOFTWARE\\(?:Policies\\)?Microsoft\\Windows Defender\\'
+    r'Exclusions\\(Paths|Processes|TemporaryPaths)\\(.{1,400}?)(?: = [^\\]{0,40})?$'
+)
+_EXCLUSIONS_FOLDED_RE = re.compile(
+    r'Defender exclusions added or changed: (.{1,400}?) \(((?:Paths|Processes|TemporaryPaths)[^()]{0,200}'
+    r'(?:\(policy\)[^()]{0,200})*)\)$'
+)
+# An exclusion set before the time window ("Defender exclusion (Paths (policy)): C:\x").
+_EXCLUSION_OLD_RE = re.compile(r'Defender exclusion \(((?:Paths|Processes|TemporaryPaths)(?: \(policy\))?)\): (.{1,400})$')
+# MPLog records in DEFENDER and TIMELINE ("[DEF] MPLog: ..."): "DETECTIONEVENT
+# MPSOURCE_REALTIME <threat> file:C:\x.exe;file:C:\y.dll;service:X;",
+# "DETECTION_ADD#1 <threat> file:C:\x.exe PropBag [...]", an archive's
+# "containerfile:C:\x.rar", a behavior's "behavior:process: C:\x.exe, pid:14380:...".
+_MPLOG_RE = re.compile(r'\b(?:DETECTIONEVENT \S+|DETECTION_ADD#\d+) (\S+) ')
+_MPLOG_FILE_RE = re.compile(
+    r'\b(?:file|containerfile|behavior:process):[ ]?([A-Za-z]:\\[^;|]{1,400}?)(?=;|, pid:| PropBag|$)')
+# A browser extension loaded from a folder (SUMMARY "Helium: extension C:\x\Ext
+# (Name) => loaded unpacked; id <id>", DOWNLOADS "[user] [Helium] C:\x\Ext (Name)
+# => ..."): the folder without the extension's name, and its id.
+_EXTENSION_RE = re.compile(
+    r'(?:^|extension )([A-Za-z]:\\.{1,300}?)(?: \([^()\\]{1,100}\))? => loaded (?:unpacked|from the command line)'
+    r'(?:; id ([a-p]{32}))?'
+)
+# Accounts: SUMMARY "account X (admin), password set ...", TIMELINE / ACCOUNTS
+# changes ("account X created by Y", "password of admin account X set (or account
+# created)", "password of X reset by Y", "PC\X added to group G by Y"), the
+# ACCOUNTS table ("X => password set ...; enabled; ...; sid S-1-5-...") and its
+# Administrators members ("PC\X").
+_ACCOUNT_SUMMARY_RE = re.compile(r'^account (.{1,80}?) \((?:admin|user)\b')
+_ACCOUNT_EVENT_RES = (
+    re.compile(r'^account (\S.{0,79}?) (?:created|enabled|disabled|deleted|changed|renamed|locked|unlocked)\b'),
+    re.compile(r'^password of (?:admin )?(?:account )?(\S.{0,79}?) (?:set|reset|changed)\b'),
+    re.compile(r'^(?:[^\\\s]{1,40}\\)?([^\\\s][^\\]{0,79}?) (?:added to|removed from) group\b'),
+)
+# (A computer name has no blanks, an account name may: "PC\John Doe".)
+_ACCOUNT_MEMBER_RE = re.compile(r'^[^\\\s]{1,40}\\([^\\\s][^\\]{0,79})$')
+ACCOUNT_PREFIX = 'account:'
+# WMI: SUMMARY "WMI subscription <filter> -> <consumer> => runs <command>",
+# PERSISTENCE "[wmi] <filter> => <consumer>, consumer action runs <command>; filter query ...".
+_WMI_SUMMARY_RE = re.compile(r'^WMI subscription (.{1,200}?) -> .{1,200}? => runs (.{1,600})$')
+_WMI_RUNS_RE = re.compile(r'\bconsumer action runs (.{1,600}?)(?:; filter query |$)')
+WMI_PREFIX = 'wmi:'
+# The program a command starts, its path with blanks unquoted ("C:\Program Files\HP\x.exe -trigger").
+_COMMAND_PROGRAM_RE = re.compile(
+    r'^"?([A-Za-z]:\\[^"<>|]{1,400}?\.(?:exe|com|bat|cmd|ps1|vbs|js|scr))"?(?=\s|$)', re.IGNORECASE)
+
+
+def _command_program(command):
+    """[key] of the program a command line starts ([] for none)."""
+    m = _COMMAND_PROGRAM_RE.match((command or '').strip())
+    if m:
+        key = _path_key(m.group(1))
+        return [key] if key else []
+    return argument_paths(command)[:1]
+# TypeLib: TIMELINE "[AUT] TypeLib <key> changed: <path>", PERSISTENCE "[typelib] <key>" (+ "target: <path>").
+_TYPELIB_EVENT_RE = re.compile(r'^TypeLib (HK\S{1,300}) changed: (.{1,400})$')
+TYPELIB_PREFIX = 'typelib:'
+# What a user typed: TIMELINE "[RUN] Run dialog: <text>", SUMMARY "[ClickFix] Run
+# dialog <text>" / "Explorer address bar <text>", CLICKFIX's Run dialog ("=> order
+# N") and address bar ("=> entry urlN") rows.
+_TYPED_EVENT_RE = re.compile(r'^Run dialog: (.{1,600})$')
+_TYPED_SUMMARY_RE = re.compile(r'^(?:Run dialog|Explorer address bar) (?:\[[^\]]{1,80}\] )?(.{1,600})$')
+_TYPED_ROW_RE = re.compile(r'^(?:order \d+|entry url\d+)$')
+TYPED_PREFIX = 'typed:'
+# A PowerShell history: SUMMARY "[ClickFix] PowerShell history [user] <file> => N
+# suspicious lines", TIMELINE "[PSH] [user] PowerShell history <file> written (...)",
+# CLICKFIX's "--- PowerShell console history: [user] <file> ---".
+# (PSReadLine names the file after the host: "Visual Studio Code Host_history.txt".)
+_HISTORY_RE = re.compile(r'PowerShell (?:console )?history:? (?:\[([^\]]{1,80})\] )?([^\s\[\]][^\[\]]{0,119}?\.txt)\b')
+HISTORY_PREFIX = 'pshistory:'
+
+
+def _typed_key(text):
+    text = (text or '').strip()
+    return TYPED_PREFIX + text.lower()[:300] if text else ''
+
+
+def _exclusion_targets(item_text):
+    """[(path or name, 'file' / 'folder' / 'name')] a Defender exclusion line excludes."""
+    m = _EXCLUSION_VALUE_RE.search(item_text)
+    if m:
+        kind, value = m.group(1), m.group(2)
+    else:
+        m = _EXCLUSIONS_FOLDED_RE.search(item_text) or _EXCLUSION_OLD_RE.search(item_text)
+        if not m:
+            return []
+        kind, value = (m.group(2), m.group(1)) if m.re is _EXCLUSIONS_FOLDED_RE else (m.group(1), m.group(2))
+    value = spor_log.strip_device_prefix(value.strip())
+    if not spor_log.is_path(value):
+        return [(value, 'name')] if 'Processes' in kind and pfname_key(value) else []
+    folder = value.endswith(('\\', '\\*')) or not re.search(r'\.[A-Za-z0-9]{1,8}$', ntpath.basename(value))
+    return [(value.rstrip('*').rstrip('\\'), 'folder' if folder else 'file')]
+
+
+def _text_keys(title, item, body):
+    """[(key, 'path' / 'folder' / 'typed', severity)] of what a line names in its
+    text (see above); body: the line as written, without its indent."""
+    found = []
+    full = item.text or body
+    if 'Defender exclusion' in full:
+        for value, kind in _exclusion_targets(full):
+            if kind == 'name':
+                found.append((pfname_key(value), 'typed', ''))
+            else:
+                found.append((value, kind, ''))
+    if title in (spor_log.SECTION_DEFENDER, spor_log.SECTION_TIMELINE) and ('file:' in body or 'process:' in body):
+        record = body.split(' <==== ', 1)[0]   # not its flags
+        m = _MPLOG_RE.search(record)
+        if m:
+            severity = defender_severity(m.group(1))
+            for at in _MPLOG_FILE_RE.finditer(record):
+                # A behavior's process is informational, as for a [1015] line (_defender_event_entries).
+                behavior = record[:at.start(1)].rstrip().endswith('behavior:process:')
+                found.append((at.group(1), 'path', '' if behavior else severity))
+    if 'loaded unpacked' in full or 'loaded from the command line' in full:
+        m = _EXTENSION_RE.search(full)
+        if m:
+            found.append((m.group(1), 'folder', ''))
+            if m.group(2):
+                found.append(('ext:' + m.group(2), 'typed', ''))
+    name = ''
+    if title == spor_log.SECTION_SUMMARY:
+        m = _ACCOUNT_SUMMARY_RE.match(full)
+        name = m.group(1) if m else ''
+    elif title == spor_log.SECTION_TIMELINE and 'USR' in item.tags.split() or title == 'ACCOUNTS':
+        for pattern in _ACCOUNT_EVENT_RES:
+            m = pattern.match(full)
+            if m:
+                name = m.group(1)
+                break
+        if not name and title == 'ACCOUNTS':
+            if ' => ' in body and re.search(r'\bpassword set\b|\bsid S-1-', item.rest):
+                name = item.item.strip()
+            else:
+                m = _ACCOUNT_MEMBER_RE.match(full.strip())
+                name = m.group(1) if m else ''
+    if name and not spor_log.is_path(name):
+        found.append((ACCOUNT_PREFIX + name.lower(), 'typed', ''))
+    m = _WMI_SUMMARY_RE.match(full) if title == spor_log.SECTION_SUMMARY else None
+    if m:
+        found.append((WMI_PREFIX + m.group(1).strip().lower(), 'typed', ''))
+        found.extend((key, 'key', '') for key in _command_program(m.group(2)))
+    elif title == spor_log.SECTION_PERSISTENCE and item.tag_list == ['wmi']:
+        found.append((WMI_PREFIX + item.item.strip().lower(), 'typed', ''))
+        m = _WMI_RUNS_RE.search(item.rest)
+        if m:
+            found.extend((key, 'key', '') for key in _command_program(m.group(1)))
+    if title == spor_log.SECTION_TIMELINE and 'AUT' in item.tags.split():
+        m = _TYPELIB_EVENT_RE.match(full)
+        if m:
+            found.append((TYPELIB_PREFIX + m.group(1).lower(), 'typed', ''))
+            found.append((m.group(2).strip(), 'path', ''))
+    elif title == spor_log.SECTION_PERSISTENCE and item.tag_list == ['typelib']:
+        found.append((TYPELIB_PREFIX + item.item.strip().lower(), 'typed', ''))
+        found.extend((key, 'key', '') for key in argument_paths(item.rest)[:1])
+    typed = ''
+    if title == spor_log.SECTION_TIMELINE and 'RUN' in item.tags.split():
+        m = _TYPED_EVENT_RE.match(full)
+        typed = m.group(1) if m else ''
+    elif title == spor_log.SECTION_SUMMARY and 'ClickFix' in item.tag_list:
+        m = _TYPED_SUMMARY_RE.match(full)
+        typed = m.group(1) if m else ''
+    elif title == 'CLICKFIX' and _TYPED_ROW_RE.match(item.rest.strip()):
+        typed = item.item
+    if typed:
+        found.append((_typed_key(typed), 'typed', ''))
+        if spor_log.is_path(typed.strip()):
+            path = typed.strip()
+            found.append((path.rstrip('\\'), 'folder' if path.endswith('\\') else 'path', ''))
+    m = _HISTORY_RE.search(body) if title in (spor_log.SECTION_SUMMARY, spor_log.SECTION_TIMELINE) else None
+    if m:
+        user = m.group(1) or next((tag for tag in item.tag_list if tag not in ('ClickFix', 'PSH')), '')
+        found.append((HISTORY_PREFIX + f'{user}|{m.group(2)}'.lower(), 'typed', ''))
+    return found
+
+
+def _text_entries(upload_id, lines, known, index):
+    """Index the lines that name a file, folder or entry in their text (_text_keys)
+    under it: a line's own entry when it has one (a SUMMARY line, a TIMELINE file
+    line), else a mention of it; a target with a severity of its own (an MPLog
+    record's threat) a mention with that severity. A folder is a folder entry
+    (the files inside get it too)."""
+    own = {}
+    for entries in index.values():
+        for entry in entries:
+            no = entry.get('line_no')
+            if no and not entry.get('folder') and entry.get('upload_id') == upload_id:
+                own.setdefault(no, entry)
+    unfolded = spor_log.unfold(lines)
+    for no, title, item in spor_log.iter_section_items(lines, known, skip=frozenset({spor_log.SECTION_LEGEND})):
+        if not item.trusted:
+            continue
+        body = spor_log._body(unfolded[no - 1]).strip()
+        targets = _text_keys(title, item, body)
+        if not targets:
+            continue
+
+        def mention(severity):
+            text, extra = spor_log.as_written(lines, no)
+            made = _plain_mention(upload_id, LOG_TYPE_SPOR, no, text, 'item', '', section=title, time=item.time,
+                                  tags=item.tags, extra=extra, severity=severity)
+            made['flags'] = item.flags[:10]
+            return made
+
+        rated = {}   # severity -> this line's mention with it
+        for target, kind, severity in targets:
+            if severity:
+                entry = rated.get(severity) or rated.setdefault(severity, mention(severity))
+            else:
+                entry = own.get(no)
+                if entry is None:
+                    entry = own[no] = mention(evidence_severity(item.flags, item.status))
+            if kind == 'folder':
+                _add_folder_entry(index, target, {**entry, 'file': ntpath.basename(target)[:120]})
+                continue
+            key = target if kind in ('typed', 'key') else _path_key(target)
+            if not key or any(other.get('line_no') == no for other in index.get(key, ())):
+                continue
+            index.setdefault(key, []).append({**entry, 'file': file_name(target)} if kind == 'path' else entry)
+    _history_headers(upload_id, lines, index)
+
+
+def _history_headers(upload_id, lines, index):
+    """CLICKFIX's "--- PowerShell console history: [user] <file> ---" lines under
+    the history's key (_HISTORY_RE), like its SUMMARY and TIMELINE lines."""
+    for title, start, end in spor_log.iter_sections(lines):
+        if title != 'CLICKFIX':
+            continue
+        for at in range(start + 1, end):
+            body = lines[at].rstrip('\r').strip()
+            if not body.startswith('--- PowerShell console history'):
+                continue
+            m = _HISTORY_RE.search(body)
+            if m:
+                entry = _plain_mention(upload_id, LOG_TYPE_SPOR, at + 1, body, 'item', m.group(2), section=title)
+                index.setdefault(HISTORY_PREFIX + f'{m.group(1) or ""}|{m.group(2)}'.lower(), []).append(entry)
 
 
 def _line_keys(index):
@@ -804,6 +1086,7 @@ def build(upload_id, lines, known=None):
     pairs = _summary_pairs(upload_id, lines, known, index)
     _install_entries(upload_id, lines, known, index)
     _event_entries(upload_id, lines, known, index)
+    _text_entries(upload_id, lines, known, index)
     by_line = _line_keys(index)
     names, named_in = _detail_names(lines, known, index, by_line)
     _usb_sub_names(usb_files, index, by_line, names, named_in)
