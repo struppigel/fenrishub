@@ -81,17 +81,26 @@ def is_host_program(key):
     return is_host_of_line(key) or is_windows_binary(key)
 
 
+# Data file names directly in System32 / SysWOW64 are no Windows binaries but
+# files of their own: DIRTYBULK's svchost ServiceDll "x123456.dat", payloads named
+# .bin / .tmp. Windows' own programs, libraries, scripts and snap-ins stay.
+_DATA_FILE_EXTS = (
+    '.dat', '.bin', '.tmp', '.log', '.txt', '.dmp', '.db', '.cfg', '.jpg', '.jpeg', '.png', '.gif', '.pdf',
+)
+
+
 def is_windows_binary(key):
     """True for a program or library of Windows itself: directly in System32 /
     SysWOW64 (not in a folder below, where malware hides too: "System32\\
-    HealthCheck\\node.exe"; not a driver), or in the .NET Framework folder."""
+    HealthCheck\\node.exe"; not a driver, not a data file such as a ".dat"
+    service DLL), or in the .NET Framework folder."""
     key = key or ''
     if key.startswith(SYSTEM_DIR_PREFIXES[2]):
         return True
     for prefix in SYSTEM_DIR_PREFIXES[:2]:
         if key.startswith(prefix):
             rest = key[len(prefix):]
-            return '\\' not in rest and not rest.endswith('.sys')
+            return '\\' not in rest and not rest.endswith(('.sys',) + _DATA_FILE_EXTS)
     return False
 
 

@@ -262,6 +262,8 @@ def _line_paths(text):
 def _spor_flagged_paths(bodies, detections):
     """Normalized paths Spor itself points at: Defender detections, lines
     with a flag other than the ones normal on many PCs, and the SUMMARY."""
+    from .correlation_keys import is_host_of_line  # it imports this module
+
     flagged = {normalized_path(path) for _no, _threat, _action, path in detections}
     # Spor 0.7.0+: a line's details back on the line (its sub-lines stay below it)
     bodies = spor_log.unfold(bodies)
@@ -297,8 +299,13 @@ def _spor_flagged_paths(bodies, detections):
             if inline:
                 # "path  !flag  ...": the flagged path ends before its flags.
                 text = text[:inline.start()]
-            for path in _line_paths(text):
-                flagged.add(normalized_path(path))
+            paths = [normalized_path(path) for path in _line_paths(text)]
+            # "service installed: x: C:\Windows\System32\svchost.exe, dll C:\...\x.dat":
+            # a host program in its Windows folder (svchost, cmd, rundll32, ...) speaks
+            # for nothing when the line names another file. Other Windows binaries stay
+            # (a signed sethc.exe with an IFEO debugger is what the line is about).
+            own = [path for path in paths if not is_host_of_line(path)]
+            flagged.update(own or paths)
     flagged.discard('')
     return flagged
 
