@@ -20,16 +20,20 @@ and endpoints: a request without the new parameters gets the same response as
 before. Search, the rule dry run and rule matching also take a POST with a JSON
 body, for input that does not fit a URL. Versions 3 (correlations in the
 analysis and get_case), 4 (the correlations endpoint for every log type,
-get_case linked_findings), 5 (rule log types, tag categories) and 6 (facts and
-fact rules, rule conditions, parsed-type restrictions and block verdicts) are
-additive the same way.
+get_case linked_findings), 5 (rule log types, tag categories), 6 (facts and
+fact rules, rule conditions, parsed-type restrictions and block verdicts), 7
+(match units), 8 (the facts stored with analyses: the `facts` filter of
+uploads, search and get_analysis, the fact_ids / facts line fields) and 9
+(the rules each analysis credited: a rule's log_count, the rule list's
+unused filter and usage sort, the `rules` filter of uploads) are additive
+the same way.
 """
 
 import re
 import time
 
 from django.db import connection
-from django.db.models import Count, Q, TextField
+from django.db.models import Count, IntegerField, Q, TextField, Value
 from django.db.models.functions import Cast
 from django.http import JsonResponse
 from django.urls import reverse
@@ -69,6 +73,8 @@ from ..models import (
     Speech, TagCategory, UploadedLog,
 )
 from ..rule_sets import resolve_user_rule_set_key, rule_set_label
+from ..rule_sorts import RULE_SORTS, sort_rules
+from ..rule_usage import attach_log_counts, logs_deciding_rules, without_hits
 from ..status_types import STATUS_LABELS, VALID_STATUSES
 from ..rule_test_service import (
     CachedFactCheck,
@@ -80,7 +86,8 @@ from ..rule_test_service import (
     scan_logs_for_wholelog_matches,
     summarize_rule_test,
 )
-from ..fact_service import attach_fact_info, conditions_from_payload
+from ..fact_index import FactIndex
+from ..fact_service import attach_fact_info, conditions_from_payload, facts_found_by_upload, logs_with_facts
 from ..tagging import (
     TagConditions,
     apply_tag,
@@ -92,6 +99,7 @@ from ..tagging import (
     describe_conditions,
     logs_with_tags,
     matching_rule_ids,
+    parse_ids,
     parse_tag_ids,
     save_tag,
     serialize_tag,
@@ -152,6 +160,16 @@ CORRELATION_RECOMPUTE_EXTRA_UNITS = 9
 # Filtering the upload list by tag reads every candidate's cached analysis.
 TAG_FILTER_EXTRA_UNITS = 9
 TAGS_PARAM_MAX_ITEMS = 20
+# Filtering by fact reads every candidate's fresh analysis with its fact rows
+# (one query, no payload decoded): cheaper than the tag filter.
+FACT_FILTER_EXTRA_UNITS = 2
+FACTS_PARAM_MAX_ITEMS = 20
+# Filtering by rule reads the rule hits stored with the fresh analyses, one
+# query per rule set the rules belong to; like the fact filter.
+RULE_FILTER_EXTRA_UNITS = 2
+RULES_PARAM_MAX_ITEMS = 20
+# The rule list's unused filter and usage sort count every rule's hits.
+RULE_USAGE_EXTRA_UNITS = 2
 
 
 _error = PayloadValidator.error_response
@@ -182,33 +200,60 @@ def _params(request):
     return request.GET, None
 
 
-def _tag_ids_param(params):
-    """``(tag_ids, error_response)`` from the `tags` param: comma-separated, or a JSON list.
+def _named_ids_param(params, name, model, max_items, kind, listing):
+    """``(ids, error_response)`` from the `name` param: comma-separated, or a JSON list.
 
-    Each item is a tag id or a tag name (case-insensitive; names never hold a
-    comma). An unknown one is an error naming it rather than being dropped, so
-    a client learns of a typo instead of getting a wider search.
+    Each item is an id or a name of a `model` row (case-insensitive; names
+    never hold a comma). An unknown one is an error naming it rather than
+    being dropped, so a client learns of a typo instead of getting a wider
+    search.
     """
     try:
-        items = list_param(params, 'tags')
+        items = list_param(params, name)
     except ParamError as exc:
         return None, _error(str(exc))
-    if len(items) > TAGS_PARAM_MAX_ITEMS:
-        return None, _error(f'tags takes at most {TAGS_PARAM_MAX_ITEMS} tags.')
-    tag_ids = []
+    if len(items) > max_items:
+        return None, _error(f'{name} takes at most {max_items} {kind}s.')
+    ids = []
     unknown = []
     for item in items:
-        if item.isdigit():
-            tag = RuleTag.objects.filter(pk=int(item)).first()
+        if item.isdecimal():  # not isdigit: int() rejects digits such as '²'
+            found = model.objects.filter(pk=int(item)).first()
         else:
-            tag = RuleTag.objects.filter(name__iexact=item).first()
-        if tag is None:
+            found = model.objects.filter(name__iexact=item).first()
+        if found is None:
             unknown.append(item)
-        elif tag.pk not in tag_ids:
-            tag_ids.append(tag.pk)
+        elif found.pk not in ids:
+            ids.append(found.pk)
     if unknown:
-        return None, _error(f"Unknown tag(s): {', '.join(unknown)}. list_tags shows the tags.")
-    return tag_ids, None
+        return None, _error(f"Unknown {kind}(s): {', '.join(unknown)}. {listing} shows the {kind}s.")
+    return ids, None
+
+
+def _tag_ids_param(params):
+    """``(tag_ids, error_response)`` from the `tags` param (ids or names)."""
+    return _named_ids_param(params, 'tags', RuleTag, TAGS_PARAM_MAX_ITEMS, 'tag', 'list_tags')
+
+
+def _fact_ids_param(params):
+    """``(fact_ids, error_response)`` from the `facts` param (ids or names)."""
+    return _named_ids_param(params, 'facts', Fact, FACTS_PARAM_MAX_ITEMS, 'fact', 'list_facts')
+
+
+def _rule_ids_param(params):
+    """``(rule_ids, error_response)`` from the `rules` param: classification
+    rule ids, comma-separated or a JSON list. Rules have no names to look up."""
+    try:
+        items = list_param(params, 'rules', max_items=RULES_PARAM_MAX_ITEMS)
+    except ParamError as exc:
+        return None, _error(str(exc))
+    rule_ids = parse_ids(items, ClassificationRule.objects)
+    found = set(rule_ids)
+    # isdecimal, not isdigit: int() rejects digits such as '²'.
+    unknown = [item for item in items if not item.isdecimal() or int(item) not in found]
+    if unknown:
+        return None, _error(f"Unknown rule(s): {', '.join(unknown)}. list_rules shows the rules.")
+    return rule_ids, None
 
 
 def _live_uploads():
@@ -288,13 +333,24 @@ def api_uploads(request):
     """List uploads, newest first. Filters: q (id/poster/helper/filename), username,
     type / exclude_type (comma-separated log types), created_after / created_before
     (ISO dates, inclusive), tags (every one found in the upload's cached analysis
-    under the caller's rule set), dedupe (hide copies of a more complete upload of
-    the same scan, see upload_duplicates)."""
+    under the caller's rule set), facts (every one stored with that analysis:
+    found when the log was last analyzed; each upload then lists them in
+    facts_found), rules (classification rule ids, every one deciding a line,
+    warning or the whole log when the upload was last analyzed in the rule's
+    own rule set, as a rule's log_count counts), dedupe (hide copies of a more
+    complete upload of the same scan, see upload_duplicates)."""
     limit = int_param(request.GET, 'limit', LIST_DEFAULT_LIMIT, 1, LIST_MAX_LIMIT)
     offset = int_param(request.GET, 'offset', 0, 0, LIST_MAX_OFFSET)
     tag_ids, error = _tag_ids_param(request.GET)
     if error:
         return error
+    fact_ids, error = _fact_ids_param(request.GET)
+    if error:
+        return error
+    rule_ids, error = _rule_ids_param(request.GET)
+    if error:
+        return error
+    rule_set_key = resolve_user_rule_set_key(request.user)
 
     uploads = _live_uploads()
     search_query = (request.GET.get('q') or '').strip()[:QUERY_MAX_CHARS]
@@ -312,11 +368,21 @@ def api_uploads(request):
     if tag_ids:
         if not charge_api_units(request, TAG_FILTER_EXTRA_UNITS):
             return rate_limited_response(60)
-        tagged_pks, unanalyzed_count = logs_with_tags(
-            tag_ids, resolve_user_rule_set_key(request.user), uploads,
-        )
+        tagged_pks, unanalyzed_count = logs_with_tags(tag_ids, rule_set_key, uploads)
         uploads = uploads.filter(pk__in=tagged_pks)
         extra['tag_unanalyzed_count'] = unanalyzed_count
+    if fact_ids:
+        if not charge_api_units(request, FACT_FILTER_EXTRA_UNITS):
+            return rate_limited_response(60)
+        fact_pks, unanalyzed_count = logs_with_facts(fact_ids, rule_set_key, uploads)
+        uploads = uploads.filter(pk__in=fact_pks)
+        extra['fact_unanalyzed_count'] = unanalyzed_count
+    if rule_ids:
+        if not charge_api_units(request, RULE_FILTER_EXTRA_UNITS):
+            return rate_limited_response(60)
+        rule_pks, unanalyzed_count = logs_deciding_rules(rule_ids, uploads)
+        uploads = uploads.filter(pk__in=rule_pks)
+        extra['rule_unanalyzed_count'] = unanalyzed_count
 
     if dedupe:
         # Paged in Python: the hidden copies can be many, too many for an SQL IN.
@@ -330,12 +396,27 @@ def api_uploads(request):
     else:
         total = uploads.count()
         page = list(uploads[offset:offset + limit])
+    listed = _uploads_metadata(request.user, page)
+    if fact_ids:
+        # The asked facts, from the stored rows the filter read. Line numbers
+        # are left to get_analysis(facts=...), which numbers lines as `n`.
+        found = facts_found_by_upload([uploaded_log.pk for uploaded_log in page], rule_set_key, fact_ids)
+        for uploaded_log, entry in zip(page, listed):
+            entry['facts_found'] = [
+                {
+                    'fact_id': item['id'],
+                    'name': item['name'],
+                    'line_count': item['line_count'],
+                    'whole_log': item['wholelog'],
+                }
+                for item in found.get(uploaded_log.pk, [])
+            ]
     return JsonResponse({
         'total': total,
         'offset': offset,
         'limit': limit,
         **extra,
-        'uploads': _uploads_metadata(request.user, page),
+        'uploads': listed,
     })
 
 
@@ -406,14 +487,16 @@ _non_blank_line_numbers = non_blank_line_numbers
 # The keys of a line in get_analysis (_compact_line); `fields` picks among them.
 LINE_FIELDS = (
     'n', 'text', 'status', 'status_label', 'status_codes', 'entry_type', 'matcher', 'reasons',
-    'components', 'dates', 'fixlist_replacement', 'rule_ids', 'tag_ids', 'tags', 'correlation',
+    'components', 'dates', 'fixlist_replacement', 'rule_ids', 'tag_ids', 'tags', 'fact_ids', 'facts',
+    'correlation',
 )
 
 
-def _compact_line(number, entry, tag_names):
+def _compact_line(number, entry, tag_names, fact_ids, fact_names):
     """Drop the presentation-only fields of an analyzer line; keep the verdict.
 
-    `tag_names` maps tag id -> name for the tags found in the log.
+    `tag_names` maps tag id -> name for the tags found in the log; `fact_ids`
+    are the facts found on the line, `fact_names` maps fact id -> name.
     """
     tag_ids = entry.get('tag_ids', [])
     return {
@@ -433,6 +516,9 @@ def _compact_line(number, entry, tag_names):
         # Rule tags of the rules that decided the line (see rule_tags).
         'tag_ids': tag_ids,
         'tags': [tag_names[tag_id] for tag_id in tag_ids if tag_id in tag_names],
+        # Facts found on the line (see facts); found when the log was last analyzed.
+        'fact_ids': list(fact_ids),
+        'facts': [fact_names[fact_id] for fact_id in fact_ids if fact_id in fact_names],
     }
 
 
@@ -574,6 +660,15 @@ def _numbered_entries(uploaded_log, analysis):
     return list(zip(numbers, entries))
 
 
+def _facts_by_line(analysis):
+    """``({analyzed-line index: [fact id]}, {fact id: name})`` of a served
+    analysis (names attached by attach_fact_info, deleted facts left out).
+    The same facts as the rows stored with the analysis (UploadedLogFact)."""
+    found = analysis.get('facts') or []
+    names = {item.get('id'): item.get('name', '') for item in found}
+    return FactIndex.from_payload(found).facts_by_line(), names
+
+
 def _found_facts(analysis, numbers):
     """The facts found in a served analysis (names attached by
     attach_fact_info): [{fact_id, name, description, lines, whole_log}].
@@ -597,7 +692,8 @@ def api_upload_analysis(request, upload_id):
     """Per-line verdicts for one upload under the caller's rule set.
 
     `status` filters by verdict letter (comma-separated, e.g. B,P,?); `tags`
-    keeps the lines carrying any of the given tags (names or ids). `fields`
+    keeps the lines carrying any of the given tags (names or ids), `facts`
+    the lines any of the given facts was found on (names or ids). `fields`
     (comma-separated, see LINE_FIELDS) keeps only those keys of each line, and
     `summary=0` leaves out the summary, warnings, tags found and status legend,
     for reading many logs or paging through one.
@@ -642,6 +738,9 @@ def api_upload_analysis(request, upload_id):
     tag_ids, error = _tag_ids_param(request.GET)
     if error:
         return error
+    fact_ids, error = _fact_ids_param(request.GET)
+    if error:
+        return error
     try:
         fields = list_param(request.GET, 'fields')
         with_summary = flag_param(request.GET, 'summary', default=True)
@@ -680,12 +779,15 @@ def api_upload_analysis(request, upload_id):
 
     tag_names = {tag['id']: tag['name'] for tag in analysis.get('rule_tags', [])}
     wanted_tags = set(tag_ids)
+    wanted_facts = set(fact_ids)
+    facts_by_line, fact_names = _facts_by_line(analysis)
     numbered = _numbered_entries(uploaded_log, analysis)
     lines = [
-        _compact_line(number, entry, tag_names)
-        for number, entry in numbered
+        _compact_line(number, entry, tag_names, facts_by_line.get(index, ()), fact_names)
+        for index, (number, entry) in enumerate(numbered)
         if (not statuses or entry.get('dominant_status') in statuses)
         and (not wanted_tags or wanted_tags.intersection(entry.get('tag_ids', [])))
+        and (not wanted_facts or wanted_facts.intersection(facts_by_line.get(index, ())))
         and (not only_correlated or (entry.get('line') or '').strip() in correlated_texts)
     ]
     page = lines[offset:offset + limit]
@@ -982,7 +1084,9 @@ def api_search(request):
     Lines are chosen by `q` (substring, or re2-safe regex with regex=1;
     case-insensitive unless case_sensitive=1), by `components` (parsed FRST
     entry fields, see api_line_search.ComponentFilter), or both; `tags` keeps
-    logs containing every given tag (and alone picks the lines carrying one).
+    logs containing every given tag (and alone picks the lines carrying one);
+    `facts` keeps logs whose last analysis found every given fact (and alone
+    picks the lines it was found on).
     `statuses` keeps only lines with those verdicts in the log's cached
     analysis; `with_verdicts` adds each hit's verdict. `lines_per_log` hits per
     log come back with `hit_count`, the log's total; `first_hit` is the first.
@@ -996,6 +1100,9 @@ def api_search(request):
     tag_ids, error = _tag_ids_param(params)
     if error:
         return error
+    fact_ids, error = _fact_ids_param(params)
+    if error:
+        return error
     try:
         query = text_param(params, 'q')
         max_chars = SEARCH_POST_QUERY_MAX_CHARS if request.method == 'POST' else SEARCH_GET_QUERY_MAX_CHARS
@@ -1004,8 +1111,8 @@ def api_search(request):
         components, message = parse_components(params.get('components'))
         if message:
             return _error(message)
-        if not query and not tag_ids and not components:
-            return _error('q or tags is required (or components).')
+        if not query and not tag_ids and not fact_ids and not components:
+            return _error('q or tags is required (or facts, or components).')
         limit = int_param(params, 'limit', LIST_DEFAULT_LIMIT, 1, LIST_MAX_LIMIT)
         offset = int_param(params, 'offset', 0, 0, SEARCH_MAX_MATCHES)
         use_regex = flag_param(params, 'regex')
@@ -1024,7 +1131,7 @@ def api_search(request):
     rule_set_key = resolve_user_rule_set_key(request.user)
     search = LineSearch(
         query=query, use_regex=use_regex, case_sensitive=case_sensitive, components=components,
-        statuses=statuses, tag_ids=tag_ids, rule_set_key=rule_set_key,
+        statuses=statuses, tag_ids=tag_ids, rule_set_key=rule_set_key, fact_ids=fact_ids,
     )
     if search.error:
         return _error(search.error)
@@ -1037,6 +1144,9 @@ def api_search(request):
         if tag_ids:
             tagged_pks, extra['tag_unanalyzed_count'] = logs_with_tags(tag_ids, rule_set_key, narrowed)
             narrowed = narrowed.filter(pk__in=tagged_pks)
+        if fact_ids:
+            fact_pks, extra['fact_unanalyzed_count'] = logs_with_facts(fact_ids, rule_set_key, narrowed)
+            narrowed = narrowed.filter(pk__in=fact_pks)
         hidden = non_canonical_pks(narrowed) if dedupe else set()
         extra['duplicates_hidden'] = len(hidden)
         return narrowed, hidden, extra
@@ -1050,7 +1160,7 @@ def api_search(request):
     matches = []
     for uploaded_log, entry in zip(logs, _uploads_metadata(request.user, logs)):
         result = search.evaluate(
-            uploaded_log.pk, uploaded_log.content, uploaded_log.content_hash,
+            uploaded_log.pk, uploaded_log.content, uploaded_log.content_hash, uploaded_log.log_type,
             max_hits=lines_per_log, with_verdicts=with_verdicts,
         )
         hits = [serialize_hit(hit, with_verdicts) for hit in (result or {}).get('hits', [])]
@@ -1074,6 +1184,8 @@ def api_search(request):
     }
     if tag_ids:
         payload['tag_unanalyzed_count'] = found.get('tag_unanalyzed_count', 0)
+    if fact_ids:
+        payload['fact_unanalyzed_count'] = found.get('fact_unanalyzed_count', 0)
     if statuses:
         # Logs whose text matched but that have no cached analysis to read verdicts from.
         payload['unanalyzed_count'] = found['unanalyzed_count']
@@ -1530,13 +1642,6 @@ def api_tag(request, tag_id):
 
 RULES_DEFAULT_LIMIT = 50
 RULES_MAX_LIMIT = 200
-# The orderings of the rules page (rules_view).
-RULE_SORTS = {
-    'recent': ('-updated_at',),
-    'created': ('-created_at',),
-    'status': ('status', 'match_type', 'source_text'),
-    'priority': ('-priority', 'status', 'match_type', 'source_text'),
-}
 
 
 def _rule_list_row(rule):
@@ -1556,14 +1661,20 @@ def _rule_list_row(rule):
         'only_entry_types': list(rule.only_entry_types or []),
         'updated_at': _iso(rule.updated_at),
         'tags': [{'tag_id': tag.pk, 'name': tag.name} for tag in rule.tags.all()],
+        # Logs (out of the trash) the rule decides in its own rule set, as
+        # last analyzed: a rescan updates it. Set by rule_usage.attach_log_counts.
+        'log_count': rule.log_count,
     }
 
 
 def _visible_rules():
     """Every rule: the rules page shows every helper's rules to anyone logged in."""
-    return ClassificationRule.objects.select_related('owner').prefetch_related(
+    return ClassificationRule.objects.select_related('owner', 'owner__fenris_profile').prefetch_related(
         'tags', 'conditions__fact', 'conditions__tag',
     )
+
+
+
 
 
 def _rules_for_log_type(rules, log_type):
@@ -1631,16 +1742,25 @@ def api_rules(request):
         if enabled not in ('0', '1'):
             return _error('enabled must be 1, 0 or empty.')
         rules = rules.filter(is_enabled=enabled == '1')
+    unused = (request.GET.get('unused') or '').strip()
+    if unused not in ('', '0', '1'):
+        return _error('unused must be 1, 0 or empty.')
     sort = (request.GET.get('sort') or 'recent').strip()
     if sort not in RULE_SORTS:
         return _error(f"sort must be one of {', '.join(RULE_SORTS)}.")
-    rules = rules.order_by(*RULE_SORTS[sort], 'pk')
+    if (unused == '1' or sort == 'usage') and not charge_api_units(request, RULE_USAGE_EXTRA_UNITS):
+        return rate_limited_response(60)
+    if unused == '1':
+        rules = without_hits(rules)
+    # Counted before the usage annotation, which only orders them.
+    total = rules.count()
+    rules = sort_rules(rules, sort)
 
     return JsonResponse({
-        'total': rules.count(),
+        'total': total,
         'offset': offset,
         'limit': limit,
-        'rules': [_rule_list_row(rule) for rule in rules[offset:offset + limit]],
+        'rules': [_rule_list_row(rule) for rule in attach_log_counts(rules[offset:offset + limit])],
     })
 
 
@@ -1650,7 +1770,7 @@ def api_rule(request, rule_id):
     rule = _visible_rules().filter(pk=rule_id).first()
     if rule is None:
         return _not_found()
-    return JsonResponse(_rule_detail(rule))
+    return JsonResponse(_rule_detail(attach_log_counts([rule])[0]))
 
 
 def _rule_conditions(rule):
@@ -2083,7 +2203,8 @@ def api_rule_create(request):
         }, status=409)
     rules = _visible_rules().filter(pk__in=[rule.pk for rule in created]).order_by('pk')
     return JsonResponse({
-        'created': [_rule_detail(rule) for rule in rules],
+        # New rules decide no log until logs are analyzed again.
+        'created': [_rule_detail(rule) for rule in rules.annotate(log_count=Value(0, output_field=IntegerField()))],
         'skipped': skipped,
         'warnings': warnings,
     }, status=201)
@@ -2121,7 +2242,8 @@ def api_rule_update(request, rule_id):
     message = _apply_rule_edit(rule, form, request.user)
     if message:
         return _error(message)
-    return JsonResponse({**_rule_detail(_visible_rules().get(pk=rule.pk)), 'warnings': warnings})
+    updated = attach_log_counts([_visible_rules().get(pk=rule.pk)])[0]
+    return JsonResponse({**_rule_detail(updated), 'warnings': warnings})
 
 
 # ---------------------------------------------------------------------------

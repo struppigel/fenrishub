@@ -82,6 +82,22 @@ def rule_scope_log_type(log_type):
     return value
 
 
+# The upload log types an analysis without a `log_type` is still right for:
+# made before log type scopes, it used every rule, which is what the FRST types'
+# scoped rules give and what an undetected log ('Unknown', '') still uses.
+PRE_SCOPE_FRESH_LOG_TYPES = (*ANALYZED_LOG_TYPES, LOG_TYPE_UNKNOWN, '')
+
+
+def analysis_log_type_fresh(payload_log_type, log_type) -> bool:
+    """Whether a cached analysis made as `payload_log_type` (its payload's
+    `log_type`, None before log type scopes) still fits a log of `log_type`:
+    rules are scoped by log type, so one analyzed as another type is stale.
+    tagging.fresh_analyses_any_key tests the same in SQL."""
+    if payload_log_type is None:
+        return log_type in PRE_SCOPE_FRESH_LOG_TYPES
+    return payload_log_type == log_type
+
+
 def rule_applies_to(all_log_types: bool, log_types, log_type) -> bool:
     """Whether a rule with this scope classifies lines of a `log_type` log."""
     log_type = rule_scope_log_type(log_type)

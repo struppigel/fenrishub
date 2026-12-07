@@ -62,6 +62,8 @@ from ..rule_test_service import (
     scan_logs_for_wholelog_matches,
     wholelog_condition_report,
 )
+from ..rule_sorts import DEFAULT_RULE_SORT, RULE_SORTS, sort_rules
+from ..rule_usage import attach_log_counts, rule_log_counts, without_hits
 from ..validators import PayloadValidator
 from .guest import deny_guests, is_moderator
 from .utils import get_action_scoped_uploads, redirect_with_return_q, sanitize_return_q
@@ -450,7 +452,7 @@ def _rule_id_from_query(query: str) -> int | None:
 def _rule_for_editor_or_404(request, pk):
     """The rule `request.user` may edit: their own, or any rule for a superuser.
     The rule keeps its owner either way."""
-    rules = ClassificationRule.objects.select_related('owner')
+    rules = ClassificationRule.objects.select_related('owner', 'owner__fenris_profile')
     if not request.user.is_superuser:
         rules = rules.filter(owner=request.user)
     return get_object_or_404(rules, pk=pk)
@@ -597,6 +599,10 @@ def _rule_form_context(user, form: dict, *, editing: bool, return_q: str = '', r
 
     return {
         'unknown_log_types': unknown_log_types,
+        # Logs the rule decides, as last analyzed (None on the add page and for fact rules).
+        'rule_log_count': (
+            rule_log_counts([rule])[rule.pk] if isinstance(rule, ClassificationRule) and rule.pk else None
+        ),
         # For RuleForm.createLogScopePicker (json_script in add_rule.html).
         'log_scope_picker': {
             'choices': log_type_choices + unknown_log_types,
@@ -779,14 +785,11 @@ def rules_view(request):
     search_mode = request.GET.get('search_mode', 'text')
     if search_mode not in ('text', 'line', 'id'):
         search_mode = 'text'
-    sort = request.GET.get('sort', 'recent')
-
-    SORT_OPTIONS = {
-        'recent': '-updated_at',
-        'created': '-created_at',
-        'status': ('status', 'match_type', 'source_text'),
-        'priority': ('-priority', 'status', 'match_type', 'source_text'),
-    }
+    sort = request.GET.get('sort', DEFAULT_RULE_SORT)
+    if sort not in RULE_SORTS:
+        sort = DEFAULT_RULE_SORT
+    # `usage=unused`: only rules that decide no log (as last analyzed).
+    filter_usage = 'unused' if request.GET.get('usage') == 'unused' else ''
 
     # A helper training with their own rules sees only those: no all/others
     # tabs, and an id search finds only their own rules.
@@ -800,7 +803,7 @@ def rules_view(request):
     else:
         filter_mode = 'own'
         owner_q = Q(owner=request.user)
-    rules = ClassificationRule.objects.select_related('owner')
+    rules = ClassificationRule.objects.select_related('owner', 'owner__fenris_profile')
     # The id search ("27617" or "#27617") finds that rule whoever owns it -- ids
     # come up in the MCP API and analyzer tooltips, and the own/others tab should
     # not hide the one rule asked for. Text search does not look at ids.
@@ -835,15 +838,20 @@ def rules_view(request):
     extra_filter_params = [('tags', tag_id) for tag_id in filter_tag_ids]
     if filter_priority:
         extra_filter_params.append(('priority', filter_priority))
+    if filter_usage:
+        rules = without_hits(rules)
+        extra_filter_params.append(('usage', filter_usage))
     extra_filter_query = ('&' + urlencode(extra_filter_params)) if extra_filter_params else ''
 
     from .facts import FACT_STATUS_VALUE
 
     # Fact rules are listed with the rules, unless a filter only rules have
-    # is set (a status, tags, a priority, a rule id); "fact rules" in the
-    # status filter lists only them.
+    # is set (a status, tags, a priority, a rule id, usage, the usage sort:
+    # fact rules decide no lines); "fact rules" in the status filter lists only them.
     show_fact_rules = (
         filter_status in ('', FACT_STATUS_VALUE) and not filter_tag_ids and not filter_priority and not id_search
+        and not filter_usage
+        and not (sort == 'usage' and not search_q and filter_status != FACT_STATUS_VALUE)
     )
     fact_rules = FactRule.objects.select_related('owner', 'fact').filter(owner_q) if show_fact_rules \
         else FactRule.objects.none()
@@ -857,6 +865,7 @@ def rules_view(request):
         rules = rules.filter(match_type=filter_match)
         fact_rules = fact_rules.filter(match_type=filter_match)
     merge_key = None
+    counted_rules = None
     if search_q:
         if search_mode == 'line':
             line_key = resolve_user_rule_set_key(request.user) if restricted else SHARED_RULE_SET_KEY
@@ -882,17 +891,22 @@ def rules_view(request):
                 | Q(fact__name__icontains=search_q)
             ).order_by('-updated_at')
     else:
-        sort_value = SORT_OPTIONS.get(sort, '-updated_at')
-        if isinstance(sort_value, tuple):
-            rules = rules.order_by(*sort_value)
-            fact_rules = fact_rules.order_by('match_type', 'source_text')
+        if sort == 'usage' and not filter_usage:
+            # Paged by the count of the rules without the usage annotation.
+            counted_rules = rules
+        rules = sort_rules(rules, sort)
+        fields = RULE_SORTS[sort]
+        if fields in (('-updated_at',), ('-created_at',)):
+            # Newest first by a date fact rules have too: both lists are merged by it.
+            fact_rules = fact_rules.order_by(fields[0], 'pk')
+            merge_key = fields[0].lstrip('-')
         else:
-            rules = rules.order_by(sort_value)
-            fact_rules = fact_rules.order_by(sort_value)
-            merge_key = sort_value.lstrip('-')
+            fact_rules = fact_rules.order_by('match_type', 'source_text', 'pk')
 
-    paginator = Paginator(_MixedRules(rules, fact_rules, merge_key), 12)
+    paginator = Paginator(_MixedRules(rules, fact_rules, merge_key, counted_rules), 12)
     page_obj = paginator.get_page(request.GET.get('page'))
+    # How many logs each listed rule decides (one query per rule set on the page).
+    attach_log_counts(rule for rule in page_obj.object_list if not rule.is_fact_rule)
 
     context = {
         'page_obj': page_obj,
@@ -902,6 +916,7 @@ def rules_view(request):
         'filter_match': filter_match,
         'selected_tags': selected_tags,
         'filter_priority': filter_priority,
+        'filter_usage': filter_usage,
         'extra_filter_query': extra_filter_query,
         'tag_filter_title': 'only rules that have every selected tag',
         'search_q': search_q,
@@ -923,15 +938,17 @@ class _MixedRules:
     by `merge_key` (a date field both have, newest first), or rules first and
     fact rules after them (sorts only rules have, line search)."""
 
-    def __init__(self, rules, fact_rules, merge_key=None):
+    def __init__(self, rules, fact_rules, merge_key=None, counted_rules=None):
         self.rules = rules
         self.fact_rules = fact_rules
         self.merge_key = merge_key
+        # The same rules without costly annotations, for counting (the usage sort's).
+        self.counted_rules = rules if counted_rules is None else counted_rules
         self._counts = None
 
     def _rule_counts(self):
         if self._counts is None:
-            self._counts = (self.rules.count(), self.fact_rules.count())
+            self._counts = (self.counted_rules.count(), self.fact_rules.count())
         return self._counts
 
     def count(self):

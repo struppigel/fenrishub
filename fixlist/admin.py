@@ -20,7 +20,7 @@ from .analyzer import (
 )
 from .rule_sets import invalidate_for_rule_owner, set_forced_private
 from .tagging import auto_tag_rules
-from .upload_utils import start_reanalysis_process
+from .upload_utils import start_reanalysis_process, start_rebuild_rows_process
 from .username_merge import clean_forum_username, rename_forum_usernames, same_user_groups
 
 
@@ -55,6 +55,7 @@ from .models import (
     SpamFilterRule,
     Speech,
     UploadedLog,
+    UploadedLogAnalysis,
     UserProfile,
 )
 
@@ -990,8 +991,33 @@ class UploadedLogAdmin(admin.ModelAdmin):
                 self.admin_site.admin_view(self.same_users_view),
                 name='fixlist_uploadedlog_same_users',
             ),
+            path(
+                'rebuild-rows/',
+                self.admin_site.admin_view(self.rebuild_rows_view),
+                name='fixlist_uploadedlog_rebuild_rows',
+            ),
         ]
         return custom_urls + urls
+
+    def rebuild_rows_view(self, request):
+        """Start manage.py rebuild_analysis_rows in the background: after a deploy
+        that adds derived analysis rows, for analyses the old release wrote."""
+        if not self.has_change_permission(request):
+            raise PermissionDenied
+        if request.method == 'POST':
+            pid = start_rebuild_rows_process()
+            self.message_user(
+                request,
+                f'Started rebuilding the analysis rows in the background (pid {pid}). '
+                'Progress is written to the server log.',
+                level=messages.SUCCESS,
+            )
+            return HttpResponseRedirect(reverse('admin:fixlist_uploadedlog_changelist'))
+        context = {
+            **_admin_page_context(self, request, 'Rebuild analysis rows'),
+            'analysis_count': UploadedLogAnalysis.objects.count(),
+        }
+        return TemplateResponse(request, 'admin/fixlist/uploadedlog/rebuild_rows.html', context)
 
     def reanalyze_view(self, request):
         """Start a background reanalysis of every log of one type (manage.py reanalyze_logs)."""

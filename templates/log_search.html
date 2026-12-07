@@ -97,8 +97,21 @@
         {% endfor %}
     </select>
     {% include "partials/tag_filter_picker.html" %}
+    {% if fact_choices %}
+    <select name="facts" class="search-filter-select" title="only logs whose last analysis found this fact">
+        <option value="">any fact</option>
+        {% for fact in fact_choices %}
+        <option value="{{ fact.pk }}" {% if fact.pk == picked_fact_id %}selected{% endif %}>{{ fact.name }}</option>
+        {% endfor %}
+    </select>
+    {% for fact in selected_facts|slice:"1:" %}<input type="hidden" name="facts" value="{{ fact.pk }}">{% endfor %}
+    {% endif %}
+    {% for rule in selected_rules %}
+    {# A rule filter (from a rule's "decides N logs" link); x removes it and searches again. #}
+    <span class="tag-chip search-rule-chip" title="only logs this rule decides in its own rule set, as last analyzed">decided by rule #{{ rule.pk }}<input type="hidden" name="rules" value="{{ rule.pk }}"><button type="button" class="tag-chip-remove search-rule-remove" title="remove this rule filter">x</button></span>
+    {% endfor %}
     <button type="submit" id="searchSubmitButton">search</button>
-    {% if search_query or log_type_filter or selected_tags %}
+    {% if search_query or log_type_filter or selected_tags or selected_facts or selected_rules %}
     <a href="{% url 'log_search' %}" class="search-filter-clear">clear</a>
     {% endif %}
     <span id="searchStatus" class="search-status" role="status" hidden></span>
@@ -106,11 +119,11 @@
 
 {% if search_error %}
 <div class="error-box">{{ search_error }}</div>
-{% elif not search_query and not selected_tags %}
-<div class="info-box">enter a search term to look through the contents of every log, pick tags to find logs that contain all of them, or both. matching ignores upper/lower case unless case sensitive is ticked, and covers all channels, excluding trashed logs.</div>
+{% elif not search_query and not selected_tags and not selected_facts and not selected_rules %}
+<div class="info-box">enter a search term to look through the contents of every log, pick tags to find logs that contain all of them, pick a fact to find logs whose last analysis found it, or combine them. matching ignores upper/lower case unless case sensitive is ticked, and covers all channels, excluding trashed logs.</div>
 {% elif not results %}
 {% include "partials/tag_unanalyzed_note.html" %}
-<div class="info-box">no {% if log_type_filter %}{{ log_type_filter }} {% endif %}logs {% if search_query %}contain "{{ search_query }}"{% if selected_tags %} and {% endif %}{% endif %}{% if selected_tags %}have the tag{{ selected_tags|length|pluralize }} {% for tag in selected_tags %}{{ tag.name }}{% if not forloop.last %}, {% endif %}{% endfor %}{% endif %}.</div>
+<div class="info-box">no {% if log_type_filter %}{{ log_type_filter }} {% endif %}logs {% if search_query %}contain "{{ search_query }}"{% if selected_tags or selected_facts or selected_rules %} and {% endif %}{% endif %}{% if selected_tags %}have the tag{{ selected_tags|length|pluralize }} {% for tag in selected_tags %}{{ tag.name }}{% if not forloop.last %}, {% endif %}{% endfor %}{% if selected_facts or selected_rules %} and {% endif %}{% endif %}{% if selected_facts %}have the fact{{ selected_facts|length|pluralize }} {% for fact in selected_facts %}{{ fact.name }}{% if not forloop.last %}, {% endif %}{% endfor %}{% if selected_rules %} and {% endif %}{% endif %}{% if selected_rules %}were decided by {% for rule in selected_rules %}rule #{{ rule.pk }}{% if not forloop.last %}, {% endif %}{% endfor %}{% endif %}.</div>
 {% else %}
 {% include "partials/tag_unanalyzed_note.html" %}
 
@@ -120,6 +133,8 @@
     {% if case_sensitive %}<input type="hidden" name="case" value="1">{% endif %}
     {% if log_type_filter %}<input type="hidden" name="type" value="{{ log_type_filter }}">{% endif %}
     {% for tag in selected_tags %}<input type="hidden" name="tags" value="{{ tag.id }}">{% endfor %}
+    {% for fact in selected_facts %}<input type="hidden" name="facts" value="{{ fact.pk }}">{% endfor %}
+    {% for rule in selected_rules %}<input type="hidden" name="rules" value="{{ rule.pk }}">{% endfor %}
 </form>
 
 <div class="search-controls button-group">
@@ -157,6 +172,7 @@
             {{ result.log.original_filename }} | {{ result.log.forum_username }} | {{ result.log.created_at|date:"Y-m-d H:i" }} | lines {{ result.log.total_line_count }}
         </div>
         {% include "partials/upload_tags_text.html" with tags=result.tags %}
+        {% if result.facts %}<div class="fixlist-meta upload-facts">facts: {% for fact in result.facts %}<span title="{% if fact.line_count %}{{ fact.line_count }} line{{ fact.line_count|pluralize }}{% else %}whole log{% endif %}">{{ fact.name }}</span>{% if not forloop.last %}, {% endif %}{% endfor %}</div>{% endif %}
         {% if result.line_number %}
         <div class="fixlist-meta search-preview"><span class="search-preview-line-number">{{ result.line_number }}:</span>{{ result.before }}<span class="search-hit">{{ result.hit }}</span>{{ result.after }}</div>
         {% endif %}
@@ -215,8 +231,18 @@ function bindSearchProgress() {
     form.addEventListener('submit', function() {
         const query = form.querySelector('input[name="q"]');
         const tags = form.querySelector('input[name="tags"]');
-        if (query && !query.value.trim() && !tags) return;
+        const facts = form.querySelector('select[name="facts"]');
+        const rules = form.querySelector('input[name="rules"]');
+        if (query && !query.value.trim() && !tags && !(facts && facts.value) && !rules) return;
         showProgress();
+    });
+
+    form.querySelectorAll('.search-rule-remove').forEach(function(button) {
+        button.addEventListener('click', function() {
+            button.closest('.search-rule-chip').remove();
+            if (form.requestSubmit) form.requestSubmit();
+            else form.submit();
+        });
     });
 
     // Paging re-runs the search server-side, so it is just as slow as the

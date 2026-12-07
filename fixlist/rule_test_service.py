@@ -36,7 +36,7 @@ from .analyzer import (
 )
 from .fact_index import FactIndex
 from .fact_service import condition_key_for
-from .log_types import ANALYZED_LOG_TYPES, LOG_TYPE_SPOR, rule_scope_log_type
+from .log_types import LOG_TYPE_SPOR, analysis_log_type_fresh, rule_scope_log_type
 from .models import (
     ClassificationRule, Fact, FactRule, FactTagSource, PRIORITY_MAX, PRIORITY_MIN, RuleCondition,
     UploadedLogAnalysis,
@@ -253,12 +253,10 @@ class CachedFactCheck:
         if row is None:
             return False
         facts, payload_format, payload_type, source_hash, updated_at = row[:5]
-        if source_hash != content_hash or payload_format != ANALYSIS_PAYLOAD_FORMAT:
-            return False
-        if payload_type is None:
-            if log_type not in ANALYZED_LOG_TYPES and rule_scope_log_type(log_type):
-                return False
-        elif payload_type != log_type:
+        if (
+            source_hash != content_hash or payload_format != ANALYSIS_PAYLOAD_FORMAT
+            or not analysis_log_type_fresh(payload_type, log_type)
+        ):
             return False
         if self.since is not None and updated_at < self.since:
             return False

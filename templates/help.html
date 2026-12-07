@@ -137,7 +137,7 @@
 
     <img src="{% static 'images/help/01-uploads-list.png' %}" alt="Uploads list view" loading="lazy">
 
-    <p>The keywords are shown to the user after upload and will allow you to find them properly. There is a search bar on the top, where you can type the keyword or username and press enter, such that it will filter logs that way. A <strong>clear</strong> link appears whenever a search, user, or channel filter is active and resets all filters back to the default view.</p>
+    <p>The keywords are shown to the user after upload and will allow you to find them properly. There is a search bar on the top, where you can type the keyword or username and press enter, such that it will filter logs that way. Typing the exact name of a rule tag or a fact also lists the logs whose analysis found it. A <strong>clear</strong> link appears whenever a search, user, or channel filter is active and resets all filters back to the default view.</p>
 
     <p>The <strong>copy upload url</strong> button gives you the URL to share when instructing users to upload. It offers two options: <strong>my channel</strong> copies your helper URL, so their uploads are assigned to you, while <strong>general channel</strong> copies the generic upload URL, so their uploads stay unassigned.</p>
 
@@ -155,6 +155,8 @@
         <li>move the old, still separate logs into trash with <code>-trsh</code> suffix - that means in case you merged the wrong logs, you can still get the old ones back</li>
         <li>mergalyze will additionally open the merged log in the analyzer whereas merge stays on the uploads page</li>
     </ul>
+
+    <p><strong>Facts</strong> (such as "Kaspersky installed") that an analysis finds are stored with it, per log and per line. The <strong>search logs</strong> page in the menu under your username has a fact picker that lists the logs whose analysis found that fact and previews the first line it was found on; the <strong>logs</strong> button on the facts page opens that search. Stored facts are what the fact rules found when the log was last analyzed: after adding or changing a fact rule, use <strong>rescan</strong> to update the logs you need.</p>
 
     <p>The <strong>diff</strong> button shows a differential of two selected logs.</p>
 
@@ -402,6 +404,10 @@
     <p>The rules list itself shows all rules from all users regardless of mode - private just means &quot;don't include my rules in the shared pool and don't apply other people's rules to my logs.&quot;</p>
 
     <p>After switching modes, cached analyses are dropped and re-computed the next time you open the analyzer for a log. You may briefly see a &quot;refreshing analysis...&quot; status while it rebuilds.</p>
+
+    <h3 id="rule-usage">How many logs a rule decides</h3>
+
+    <p>Each rule in the rules list (and on its edit page) says how many logs it <strong>decides</strong>: logs not in the trash where it set the verdict of a line, raised a warning or matched the whole log. A rule is counted in its own rule set: the shared one if its owner is in shared mode, else its owner's private one. Only logs whose analysis is current count, and the number is a snapshot of when each log was last analyzed: after editing a rule, rescan to update it. The link opens log search with that rule as a filter and previews the first line it decided. The <strong>unused</strong> filter shows the rules that decide no log and the <strong>most used</strong> sort puts the rules deciding the most logs first; both leave out fact rules, which set no verdict. Deleting a rule asks for confirmation with the number of logs it decides.</p>
 
     <h3 id="rule-components">Rule components</h3>
 

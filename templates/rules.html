@@ -93,6 +93,12 @@
         flex-shrink: 0;
     }
 
+    /* How many logs the rule decides, as last analyzed (styled in components.css). */
+    .rule-usage {
+        flex-shrink: 0;
+        white-space: nowrap;
+    }
+
     .rule-actions {
         display: flex;
         align-items: center;
@@ -360,6 +366,11 @@
             <option value="created" {% if sort == 'created' %}selected{% endif %}>recently created</option>
             <option value="status" {% if sort == 'status' %}selected{% endif %}>by status</option>
             <option value="priority" {% if sort == 'priority' %}selected{% endif %}>by priority</option>
+            <option value="usage" {% if sort == 'usage' %}selected{% endif %}>most used</option>
+        </select>
+        <select onchange="applyFilter('usage', this.value)" title="rules by how many logs they decide, as last analyzed">
+            <option value="">any usage</option>
+            <option value="unused" {% if filter_usage == 'unused' %}selected{% endif %}>unused</option>
         </select>
     </div>
 
@@ -407,12 +418,13 @@
                 <span class="rule-priority" title="rule id">#{{ rule.pk }}</span>
                 <span class="rule-source" title="{{ rule.source_text }}">{{ rule|highlight_parsed }}</span>
                 {% if filter_mode != 'own' or rule.owner_id != request.user.id %}<span class="rule-owner">{{ rule.owner.username }}</span>{% endif %}
+                <span class="rule-usage" title="logs this rule decides in its rule set, as last analyzed; rescan to update">{% include "partials/rule_usage.html" with count=rule.log_count %}</span>
                 <div class="rule-actions">
                     <button type="button" class="rule-act view-btn" data-name="rule #{{ rule.pk }} &middot; {{ rule.status }} &middot; {{ rule.get_match_type_display }} &middot; p{{ rule.priority }}" data-content-id="rule-source-{{ rule.pk }}" data-details-id="rule-details-{{ rule.pk }}" title="show all details">view</button>
                     {% if rule.owner_id == request.user.id or request.user.is_superuser %}
                     <form method="post"><input type="hidden" name="action" value="toggle"><input type="hidden" name="pk" value="{{ rule.pk }}">{% csrf_token %}<button type="submit" class="rule-act">{% if rule.is_enabled %}disable{% else %}enable{% endif %}</button></form>
                     <a class="rule-act" href="{% url 'edit_rule' rule.pk %}?return_q={{ current_query_string|urlencode }}">edit</a>
-                    <form method="post"><input type="hidden" name="action" value="delete"><input type="hidden" name="pk" value="{{ rule.pk }}"><input type="hidden" name="return_q" value="{{ current_query_string }}">{% csrf_token %}<button type="submit" class="rule-act rule-act-del" onclick="return confirm('Delete this rule?');">delete</button></form>
+                    <form method="post"><input type="hidden" name="action" value="delete"><input type="hidden" name="pk" value="{{ rule.pk }}"><input type="hidden" name="return_q" value="{{ current_query_string }}">{% csrf_token %}<button type="submit" class="rule-act rule-act-del" onclick="return confirm('Delete this rule?{% if rule.log_count %} It decides {{ rule.log_count }} log{{ rule.log_count|pluralize }} as last analyzed.{% endif %}');">delete</button></form>
                     {% endif %}
                 </div>
             </div>

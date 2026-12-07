@@ -7,7 +7,7 @@ from django.utils import timezone
 
 from .analyzer import ANALYSIS_PAYLOAD_FORMAT, analyze_log_text
 from . import background, trash
-from .log_types import ANALYZED_LOG_TYPES, rule_scope_log_type
+from .log_types import analysis_log_type_fresh
 from .models import UploadedLog, UploadedLogAnalysis
 
 logger = logging.getLogger(__name__)
@@ -18,10 +18,8 @@ def get_fresh_cached_analysis(uploaded_log: UploadedLog, rule_set_key: str):
 
     A cache row is unusable when the upload's content changed since it was
     written, when an older analyzer wrote it in a shape no longer produced, or
-    when it was analyzed as another log type (rules are scoped by log type).
-    A payload from before log type scopes (no `log_type`) used every rule; for
-    the FRST types that is what their scoped rules give, and an 'Unknown' log
-    still uses every rule; for other types it is not.
+    when it was analyzed as another log type (log_types.analysis_log_type_fresh).
+    tagging.fresh_analyses_any_key is the same test in SQL.
     """
     cached = UploadedLogAnalysis.objects.filter(
         upload=uploaded_log, rule_set_key=rule_set_key,
@@ -31,13 +29,8 @@ def get_fresh_cached_analysis(uploaded_log: UploadedLog, rule_set_key: str):
         or cached.source_content_hash != uploaded_log.content_hash
         or not isinstance(cached.payload, dict)
         or cached.payload.get('format') != ANALYSIS_PAYLOAD_FORMAT
+        or not analysis_log_type_fresh(cached.payload.get('log_type'), uploaded_log.log_type)
     ):
-        return None
-    payload_type = cached.payload.get('log_type')
-    if payload_type is None:
-        if uploaded_log.log_type not in ANALYZED_LOG_TYPES and rule_scope_log_type(uploaded_log.log_type):
-            return None
-    elif payload_type != uploaded_log.log_type:
         return None
     return cached.payload
 
@@ -48,7 +41,9 @@ def store_cached_analysis(uploaded_log: UploadedLog, rule_set_key: str, analysis
     The one writer of cached analyses. A shared analysis also refreshes the
     tag sources of the log's /stats/ snapshot, so the stats count the tags
     that log search and the uploads list find in the same cache row.
-    `line_tags` is computed when not given.
+    `line_tags` is computed when not given. The analysis's fact rows
+    (UploadedLogFact) and rule hits (UploadedLogRuleHit) are written with it,
+    by UploadedLogAnalysis.save().
     """
     from .rule_sets import SHARED_RULE_SET_KEY
     from .models import sync_stat_tag_sources
@@ -150,7 +145,20 @@ def schedule_analysis_stats_recalc(upload: UploadedLog) -> None:
 
 
 def start_reanalysis_process(log_type: str, only_untagged: bool) -> int:
-    """Start `manage.py reanalyze_logs` as a separate low-priority process; returns its pid.
+    """Start `manage.py reanalyze_logs` as a separate low-priority process; returns its pid."""
+    args = ['reanalyze_logs', '--log-type', log_type]
+    if only_untagged:
+        args.append('--only-untagged')
+    return _start_command_process(args)
+
+
+def start_rebuild_rows_process() -> int:
+    """Start `manage.py rebuild_analysis_rows` as a separate low-priority process; returns its pid."""
+    return _start_command_process(['rebuild_analysis_rows'])
+
+
+def _start_command_process(command_args) -> int:
+    """Start `manage.py <command_args>` as a separate low-priority process; returns its pid.
 
     A process of its own, not a thread, so it gets a lower OS priority than
     the web workers and outlives a worker restart. Its output goes to the
@@ -159,18 +167,13 @@ def start_reanalysis_process(log_type: str, only_untagged: bool) -> int:
     import subprocess
     import sys
 
-    args = [
-        sys.executable, str(settings.BASE_DIR / 'manage.py'), 'reanalyze_logs',
-        '--log-type', log_type,
-    ]
-    if only_untagged:
-        args.append('--only-untagged')
+    args = [sys.executable, str(settings.BASE_DIR / 'manage.py'), *command_args]
     if sys.platform == 'win32':
         platform_kwargs = {
             'creationflags': subprocess.BELOW_NORMAL_PRIORITY_CLASS | subprocess.CREATE_NEW_PROCESS_GROUP,
         }
     else:
-        # The command lowers its own priority with os.nice.
+        # The commands lower their own priority with os.nice (lower_process_priority).
         platform_kwargs = {'start_new_session': True}
     process = subprocess.Popen(
         args, stdin=subprocess.DEVNULL, close_fds=True, cwd=str(settings.BASE_DIR), **platform_kwargs,

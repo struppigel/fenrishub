@@ -352,3 +352,18 @@ a.panel-tab {
 @keyframes status-spinner-turn {
     to { transform: rotate(360deg); }
 }
+
+/* How many logs a rule decides (partials/rule_usage.html): muted, its link underlined on hover only. */
+.rule-usage {
+    font-size: 11px;
+    color: var(--la-text-muted);
+}
+
+.rule-usage a {
+    color: inherit;
+    text-decoration: none;
+}
+
+.rule-usage a:hover {
+    text-decoration: underline;
+}

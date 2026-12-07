@@ -20,7 +20,7 @@ from django.utils import timezone
 from urllib.parse import urlencode
 
 from .. import trash
-from ..fact_service import attach_fact_info
+from ..fact_service import attach_fact_info, logs_with_facts, unanalyzed_filter
 from ..file_hashes import HASH_LOG_TYPES
 from ..log_types import LOG_TYPE_SPOR, is_analyzed_log_type
 from ..forms import UploadedLogForm
@@ -33,7 +33,9 @@ from ..case_correlations import (
     same_machine_logs, system_verdicts,
 )
 from ..machine_signals import KIND_COMPUTER, KIND_PROFILE, extract_signals, system_reason
-from ..models import LOG_TYPE_UNKNOWN, CorrelationCache, InfectionCaseLog, RuleTag, UploadedLog, detect_log_type
+from ..models import (
+    LOG_TYPE_UNKNOWN, CorrelationCache, Fact, InfectionCaseLog, RuleTag, UploadedLog, detect_log_type,
+)
 from ..status_types import STATUS_PAINT
 from ..permissions import (
     user_can_delete_uploaded_log, user_can_rename_uploaded_log, user_can_restore_uploaded_log,
@@ -329,7 +331,9 @@ def _build_uploads_listing_context(request, *, deleted: bool) -> dict:
 
     The search text `q` also names a rule tag: when it equals a tag's name
     (ignoring case), logs whose cached analysis under the viewer's rule set
-    contains that tag match too; see tagging.logs_with_tags.
+    contains that tag match too; see tagging.logs_with_tags. It names a fact
+    the same way: logs whose last analysis found that fact match too; see
+    fact_service.logs_with_facts.
     """
     username_filter = request.GET.get('u', '').strip()
     search_query = request.GET.get('q', '').strip()
@@ -394,14 +398,23 @@ def _build_uploads_listing_context(request, *, deleted: bool) -> dict:
         uploads = uploads.filter(log_type=log_type_filter)
     rule_set_key = resolve_user_rule_set_key(request.user)
     tag_unanalyzed_count = 0
+    tag = fact = None
     if search_query:
         text_matches = filter_uploads_by_text(uploads, search_query)
         tag = RuleTag.objects.filter(name__iexact=search_query).first()
-        if tag is None:
+        fact = Fact.objects.filter(name__iexact=search_query).first()
+        if tag is None and fact is None:
             uploads = text_matches
         else:
-            tagged_pks, tag_unanalyzed_count = logs_with_tags([tag.pk], rule_set_key, uploads)
-            uploads = uploads.filter(Q(pk__in=text_matches.values('pk')) | Q(pk__in=tagged_pks))
+            named = Q(pk__in=text_matches.values('pk'))
+            if tag is not None:
+                tagged_pks, tag_unanalyzed_count = logs_with_tags([tag.pk], rule_set_key, uploads)
+                named |= Q(pk__in=tagged_pks)
+            if fact is not None:
+                # Over the same logs as the tag search: the same unanalyzed count.
+                fact_pks, tag_unanalyzed_count = logs_with_facts([fact.pk], rule_set_key, uploads)
+                named |= Q(pk__in=fact_pks)
+            uploads = uploads.filter(named)
     if deleted:
         uploads = uploads.order_by('-deleted_at')
 
@@ -441,6 +454,7 @@ def _build_uploads_listing_context(request, *, deleted: bool) -> dict:
         'search_query': search_query,
         'spam_only': spam_only,
         'tag_unanalyzed_count': tag_unanalyzed_count,
+        'unanalyzed_filter': unanalyzed_filter(tag is not None, fact is not None),
         'pagination_query': urlencode(pagination_params),
         # A forum name in the list links to the list filtered by it (other filters but the search kept).
         'username_link_query': urlencode(non_empty_params(

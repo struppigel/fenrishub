@@ -58,11 +58,30 @@ def parse_rule_set_key(key: str):
     return (SHARED_RULE_SET_KEY, None)
 
 
+def home_rule_set_key(owner) -> str:
+    """The rule set `owner`'s rules decide verdicts in for the team: the shared
+    one for an owner in shared mode or without a profile row (as
+    shared_rule_owners_q), else the owner's private one."""
+    return resolve_user_rule_set_key(owner)
+
+
+def home_key_expression():
+    """home_rule_set_key of each rule's owner, as an expression for annotating
+    ClassificationRule querysets."""
+    from django.db.models import Case, CharField, Value, When
+    from django.db.models.functions import Cast, Concat
+
+    return Case(
+        When(shared_rule_owners_q(), then=Value(SHARED_RULE_SET_KEY)),
+        default=Concat(Value(PRIVATE_PREFIX), Cast('owner_id', CharField())),
+        output_field=CharField(),
+    )
+
+
 def keys_affected_by_owner(owner) -> list:
     """Rule set keys whose buckets depend on `owner`'s rules."""
     keys = [f'{PRIVATE_PREFIX}{owner.id}']
-    profile = getattr(owner, 'fenris_profile', None)
-    if profile is None or profile.rule_set_mode == SHARED_RULE_SET_KEY:
+    if home_rule_set_key(owner) == SHARED_RULE_SET_KEY:
         keys.append(SHARED_RULE_SET_KEY)
     return keys
 

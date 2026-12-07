@@ -1,6 +1,7 @@
 {% comment %}
-Says how many logs a tag filter could not look in. Context: tag_unanalyzed_count.
+Says how many logs a tag, fact or rule filter could not look in. Context: tag_unanalyzed_count,
+and unanalyzed_filter (the kinds searched joined by "or", e.g. 'facts' or 'tags or rules'; 'tags' when not given).
 {% endcomment %}
 {% if tag_unanalyzed_count %}
-<div class="tag-filter-note">{{ tag_unanalyzed_count }} log{{ tag_unanalyzed_count|pluralize }} without a cached analysis {{ tag_unanalyzed_count|pluralize:"was,were" }} not searched for tags - open {{ tag_unanalyzed_count|pluralize:"it,them" }} in the analyzer or rescan to include {{ tag_unanalyzed_count|pluralize:"it,them" }}.</div>
+<div class="tag-filter-note">{{ tag_unanalyzed_count }} log{{ tag_unanalyzed_count|pluralize }} without a cached analysis {{ tag_unanalyzed_count|pluralize:"was,were" }} not searched for {{ unanalyzed_filter|default:"tags" }} - open {{ tag_unanalyzed_count|pluralize:"it,them" }} in the analyzer or rescan to include {{ tag_unanalyzed_count|pluralize:"it,them" }}.</div>
 {% endif %}

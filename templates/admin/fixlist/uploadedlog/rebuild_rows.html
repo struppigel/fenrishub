@@ -1,0 +1,32 @@
+{% extends "admin/base_site.html" %}
+
+{% block breadcrumbs %}
+<div class="breadcrumbs">
+    <a href="{% url 'admin:index' %}">Home</a>
+    &rsaquo; <a href="{% url 'admin:app_list' app_label=opts.app_label %}">{{ opts.app_config.verbose_name }}</a>
+    &rsaquo; <a href="{% url 'admin:fixlist_uploadedlog_changelist' %}">{{ opts.verbose_name_plural|capfirst }}</a>
+    &rsaquo; {{ title }}
+</div>
+{% endblock %}
+
+{% block content %}
+<div id="content-main">
+    <p>
+        Rewrites what is stored alongside each of the {{ analysis_count }} cached analyses from
+        the analysis itself: the rules that decided the log (rule counts, unused rules, log search
+        by rule), the facts found in it (log search by fact) and its summary. Nothing is analyzed
+        again.
+    </p>
+    <p>
+        Run it once after a deploy that adds such rows: analyses the old release saved while the
+        migrations ran lack them. Running it again is harmless. The job runs in a separate
+        process at low priority; progress is written to the server log.
+    </p>
+    <form method="post">
+        {% csrf_token %}
+        <div class="submit-row">
+            <input type="submit" class="default" value="Start rebuild">
+        </div>
+    </form>
+</div>
+{% endblock %}

@@ -55,11 +55,11 @@ from . import regex_engine
 from .analyzer import ANALYSIS_PAYLOAD_FORMAT, evaluate_regex_pattern
 from django.conf import settings
 from django.db import transaction
-from django.db.models import Case, Count, F, IntegerField, JSONField, Max, Q, Value, When
+from django.db.models import CharField, Case, Count, F, IntegerField, JSONField, Max, Q, Value, When
 from django.db.models.fields.json import KT
 from django.db.models.functions import Cast, Lower
 
-from .log_types import NOT_ANALYZED_LOG_TYPES
+from .log_types import NOT_ANALYZED_LOG_TYPES, PRE_SCOPE_FRESH_LOG_TYPES
 from .models import (
     TAG_CATEGORY_COLOR_RE, ClassificationRule, FixlistSnippet, RuleTag, Speech, TagCategory, UploadedLog,
     UploadedLogAnalysis, sync_stat_line_tag_ids,
@@ -946,22 +946,22 @@ def delete_tag(tag):
         schedule_line_tag_refresh([pk])
 
 
-def parse_tag_ids(values):
-    """Ids of existing tags among `values` (strings or ints), in their given order."""
+def parse_ids(values, rows):
+    """Ids of `rows` (a manager or queryset) among `values` (strings or ints),
+    in their given order, no repeats."""
     ids = []
     for value in values or []:
         try:
             ids.append(int(value))
         except (TypeError, ValueError):
             continue
-    existing = set(RuleTag.objects.filter(pk__in=ids).values_list('pk', flat=True))
-    seen = set()
-    result = []
-    for pk in ids:
-        if pk in existing and pk not in seen:
-            seen.add(pk)
-            result.append(pk)
-    return result
+    existing = set(rows.filter(pk__in=ids).values_list('pk', flat=True))
+    return [pk for pk in dict.fromkeys(ids) if pk in existing]
+
+
+def parse_tag_ids(values):
+    """Ids of existing tags among `values` (strings or ints), in their given order."""
+    return parse_ids(values, RuleTag.objects)
 
 
 # --- Implied tags -----------------------------------------------------------
@@ -1317,14 +1317,16 @@ def schedule_line_tag_refresh(tag_ids=None):
 def tag_summary_of(payload):
     """`UploadedLogAnalysis.tag_summary` for `payload`: all a tag lookup reads of it.
 
-    ``{"format", "rule_ids", "codes"}`` - the payload format (for the freshness
-    test), every credited rule id (see payload_rule_ids) and the warning codes.
-    None for a payload that is not a dict.
+    ``{"format", "log_type", "rule_ids", "codes"}`` - the payload format and
+    log type (for the freshness test, fresh_analyses_any_key), every credited
+    rule id (see payload_rule_ids) and the warning codes. None for a payload
+    that is not a dict.
     """
     if not isinstance(payload, dict):
         return None
     return {
         'format': payload.get('format'),
+        'log_type': payload.get('log_type'),
         'rule_ids': sorted(payload_rule_ids(payload)),
         'codes': sorted({
             warning['code'] for warning in payload.get('warnings') or []
@@ -1426,9 +1428,18 @@ def attach_rule_tags(payload, line_hits=None):
 def _fresh_analyses(candidates, rule_set_key):
     """Cached analyses of `candidates` under one rule set that are still usable.
 
+    See fresh_analyses_any_key.
+    """
+    return fresh_analyses_any_key(candidates).filter(rule_set_key=rule_set_key)
+
+
+def fresh_analyses_any_key(candidates):
+    """Cached analyses of `candidates`, under every rule set, that are still usable.
+
     The same test as upload_utils.get_fresh_cached_analysis, done in the query:
-    written for the upload's current content, in the current payload format.
-    The format is read from the small `tag_summary` - testing it on `payload`
+    written for the upload's current content, in the current payload format,
+    for its current log type (log_types.analysis_log_type_fresh). Format and
+    log type are read from the small `tag_summary` - testing them on `payload`
     makes the database decompress every candidate's whole payload. A CASE,
     because only it fixes the order: given a plain OR, Postgres may test the
     payload first.
@@ -1438,10 +1449,24 @@ def _fresh_analyses(candidates, rule_set_key):
         default=Cast(KT('payload__format'), IntegerField()),
         output_field=IntegerField(),
     )
-    return UploadedLogAnalysis.objects.alias(_payload_format=payload_format).filter(
+    # The analysis's log type, NULL where payload.get('log_type') is None. A
+    # summary without the key (written by a release before it was added) falls
+    # back to the payload. JSON null is matched by the key lookup: KT gives
+    # SQL NULL for it on PostgreSQL but the text 'null' on SQLite.
+    payload_log_type = Case(
+        When(tag_summary__log_type=None, then=Value(None)),
+        When(tag_summary__has_key='log_type', then=KT('tag_summary__log_type')),
+        When(payload__log_type=None, then=Value(None)),
+        default=KT('payload__log_type'),
+        output_field=CharField(),
+    )
+    return UploadedLogAnalysis.objects.alias(
+        _payload_format=payload_format, _payload_log_type=payload_log_type,
+    ).filter(
+        Q(_payload_log_type=F('upload__log_type'))
+        | Q(_payload_log_type__isnull=True, upload__log_type__in=PRE_SCOPE_FRESH_LOG_TYPES),
         _payload_format=ANALYSIS_PAYLOAD_FORMAT,
         upload__in=candidates,
-        rule_set_key=rule_set_key,
         source_content_hash=F('upload__content_hash'),
     )
 
@@ -1604,11 +1629,15 @@ def logs_with_tags(tag_ids, rule_set_key, candidates):
             if all(sources[tag_id] & hits.keys() for tag_id in tag_ids):
                 matched.add(upload_pk)
 
-    # Logs of a type the analyzer skips never have an analysis and hold no
-    # tags; only analyzable ones are worth reporting as missed.
+    return [pk for pk in candidate_pks if pk in matched], count_unanalyzed(candidates, analyzed)
+
+
+def count_unanalyzed(candidates, analyzed):
+    """How many analyzable `candidates` are not in `analyzed` (upload pks with
+    a fresh cached analysis a search read). Logs of a type the analyzer skips
+    never have an analysis; only analyzable ones are worth reporting as missed."""
     analyzable = candidates.exclude(log_type__in=('', *NOT_ANALYZED_LOG_TYPES)).values_list('pk', flat=True)
-    unanalyzed_count = sum(1 for pk in analyzable if pk not in analyzed)
-    return [pk for pk in candidate_pks if pk in matched], unanalyzed_count
+    return sum(1 for pk in analyzable if pk not in analyzed)
 
 
 def tag_ids_by_key(rule_ids_by_key, codes_by_key, line_tag_ids_by_key=None, builtin_by_code=None):

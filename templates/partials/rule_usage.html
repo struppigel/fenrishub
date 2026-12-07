@@ -1,0 +1,4 @@
+{% comment %}
+How many logs a classification rule decides, as last analyzed, linking to log
+search for them. Context: rule, count (its log_count). Wrap it in .rule-usage.
+{% endcomment %}{% if count %}<a href="{% url 'log_search' %}?rules={{ rule.pk }}">decides {{ count }} log{{ count|pluralize }}</a>{% else %}decides no logs{% endif %}

@@ -26,10 +26,11 @@ import time
 from django.core.cache import cache
 
 from . import frst_extractors as ex
-from .models import UploadedLog
+from .fact_index import FactIndex
+from .models import Fact, UploadedLog
 from .tagging import attach_rule_tags
 from .upload_utils import get_fresh_cached_analysis
-from .rule_sets import SHARED_RULE_SET_KEY, rule_set_label
+from .rule_sets import SHARED_RULE_SET_KEY, is_restricted_key, rule_set_label
 
 SEARCH_TIME_BUDGET_S = 10.0
 # Matching logs remembered per search; offsets past it are not served.
@@ -139,7 +140,7 @@ class LineSearch:
 
     def __init__(
         self, *, query='', use_regex=False, case_sensitive=False, components=None,
-        statuses=(), tag_ids=(), rule_set_key=SHARED_RULE_SET_KEY,
+        statuses=(), tag_ids=(), rule_set_key=SHARED_RULE_SET_KEY, fact_ids=(),
     ):
         self.query = query
         self.use_regex = use_regex
@@ -147,7 +148,10 @@ class LineSearch:
         self.components = ComponentFilter(components or {})
         self.statuses = set(statuses)
         self.tag_ids = list(tag_ids)
+        self.fact_ids = list(fact_ids)
         self.rule_set_key = rule_set_key
+        self._fact_names = None
+        self._shared_fallback = None
         self.matcher = None
         self.error = None
         if query:
@@ -158,7 +162,7 @@ class LineSearch:
 
     @property
     def matches_text(self):
-        """Whether lines are chosen by their text (query or components) rather than by tags alone."""
+        """Whether lines are chosen by their text (query or components) rather than by tags or facts alone."""
         return bool(self.matcher) or bool(self.components)
 
     def content_literals(self):
@@ -173,17 +177,33 @@ class LineSearch:
         raw = '|'.join([
             '2', self.query, str(int(self.use_regex)), str(int(self.case_sensitive)), components,
             ','.join(sorted(self.statuses)), ','.join(str(t) for t in sorted(self.tag_ids)),
+            ','.join(str(f) for f in sorted(self.fact_ids)),
             self.rule_set_key, scope_part, str(int(dedupe)),
         ])
         return 'api-line-search:' + hashlib.md5(raw.encode('utf-8')).hexdigest()
 
+    def fact_names(self):
+        """``{fact id: name}`` of every fact, read once per search (facts are few)
+        rather than through attach_fact_info for each log scanned."""
+        if self._fact_names is None:
+            self._fact_names = dict(Fact.objects.values_list('pk', 'name'))
+        return self._fact_names
+
     # -- per log ---------------------------------------------------------------
 
-    def _analysis(self, upload_pk, content_hash):
-        """``(payload, 'private'|'shared')`` of the cached analysis a search reads, or ``(None, None)``."""
-        upload = UploadedLog(pk=upload_pk, content_hash=content_hash)
+    def _analysis(self, upload_pk, content_hash, log_type):
+        """``(payload, 'private'|'shared')`` of the cached analysis a search reads, or ``(None, None)``.
+
+        `log_type` is the upload's: an analysis made as another type is not used."""
+        upload = UploadedLog(pk=upload_pk, content_hash=content_hash, log_type=log_type)
         keys = [self.rule_set_key]
-        if self.rule_set_key != SHARED_RULE_SET_KEY:
+        # The shared analysis as a fallback, as the tag and fact filters read
+        # it: never for a helper training with their own rules.
+        if self._shared_fallback is None:
+            self._shared_fallback = (
+                self.rule_set_key != SHARED_RULE_SET_KEY and not is_restricted_key(self.rule_set_key)
+            )
+        if self._shared_fallback:
             keys.append(SHARED_RULE_SET_KEY)
         for key in keys:
             payload = get_fresh_cached_analysis(upload, key)
@@ -191,7 +211,7 @@ class LineSearch:
                 return payload, rule_set_label(key)
         return None, None
 
-    def evaluate(self, upload_pk, content, content_hash, *, max_hits, with_verdicts):
+    def evaluate(self, upload_pk, content, content_hash, log_type, *, max_hits, with_verdicts):
         """The hits of one log, or None when it has none.
 
         Returns ``{'hit_count', 'hits', 'verdicts_from', 'unanalyzed'}``: every
@@ -216,12 +236,15 @@ class LineSearch:
             if not text_hits:
                 return None
 
+        # Without text to match, the lines carrying any wanted tag or fact are
+        # the hits (the log itself has every one of them).
         tags_pick_lines = not self.matches_text and bool(self.tag_ids)
-        need_analysis = with_verdicts or bool(self.statuses) or tags_pick_lines
+        facts_pick_lines = not self.matches_text and bool(self.fact_ids)
+        need_analysis = with_verdicts or bool(self.statuses) or tags_pick_lines or facts_pick_lines
         entries = {}
         verdicts_from = None
         if need_analysis:
-            payload, verdicts_from = self._analysis(upload_pk, content_hash)
+            payload, verdicts_from = self._analysis(upload_pk, content_hash, log_type)
             if payload is not None:
                 if with_verdicts or tags_pick_lines:
                     attach_rule_tags(payload)
@@ -234,17 +257,21 @@ class LineSearch:
                         entry['_tag_names'] = [
                             tag_names[tag_id] for tag_id in entry.get('tag_ids', []) if tag_id in tag_names
                         ]
+                    if with_verdicts or facts_pick_lines:
+                        _mark_line_facts(payload_lines, payload.get('facts') or [], self.fact_names())
                 else:
                     verdicts_from = None
             if verdicts_from is None and self.statuses:
                 return {'hit_count': 0, 'hits': [], 'verdicts_from': None, 'unanalyzed': True}
 
-        if tags_pick_lines:
-            wanted = set(self.tag_ids)
+        if tags_pick_lines or facts_pick_lines:
+            wanted_tags = set(self.tag_ids)
+            wanted_facts = set(self.fact_ids)
             text_hits = [
                 (number, lines[number - 1].rstrip('\r'), (0, 0))
                 for number, entry in sorted(entries.items())
-                if wanted.intersection(entry.get('tag_ids', []))
+                if wanted_tags.intersection(entry.get('tag_ids', []))
+                or wanted_facts.intersection(entry.get('_fact_ids', []))
             ]
         if self.statuses:
             text_hits = [
@@ -262,6 +289,16 @@ class LineSearch:
         }
 
 
+def _mark_line_facts(payload_lines, facts, names):
+    """Put on each analysis line the facts found on it (a payload's `facts`),
+    as `_fact_ids` and `_fact_names`. `names` maps fact id -> name; a fact
+    not in it was deleted and is left out, as attach_fact_info does."""
+    by_line = FactIndex.from_payload(facts).facts_by_line()
+    for index, entry in enumerate(payload_lines):
+        entry['_fact_ids'] = [fact_id for fact_id in by_line.get(index, ()) if fact_id in names]
+        entry['_fact_names'] = [names[fact_id] for fact_id in entry['_fact_ids']]
+
+
 def serialize_hit(hit, with_verdicts):
     from .views.log_search import _clip_preview
 
@@ -273,6 +310,7 @@ def serialize_hit(hit, with_verdicts):
             'status': entry.get('dominant_status', '?') if entry else None,
             'rule_ids': entry.get('rule_ids', []) if entry else [],
             'tags': entry.get('_tag_names', []) if entry else [],
+            'facts': entry.get('_fact_names', []) if entry else [],
         })
     return payload
 
@@ -300,7 +338,7 @@ def find_matching_logs(search, scoped, *, needed, count_all, hidden_pks=()):
     total_lines = 0
     usernames = set()
 
-    # The database decides alone when tags alone pick the logs (applied to
+    # The database decides alone when tags or facts alone pick the logs (applied to
     # `scoped` already), or when its case-insensitive substring prefilter is
     # the whole test - as in the browser search. Anything more reads the lines.
     plain_substring = (
@@ -321,15 +359,15 @@ def find_matching_logs(search, scoped, *, needed, count_all, hidden_pks=()):
             'unanalyzed_count': 0, 'totals': None,
         }
 
-    rows = ordered.values_list('pk', 'content', 'content_hash', 'forum_username').iterator(chunk_size=25)
-    for pk, content, content_hash, username in rows:
+    rows = ordered.values_list('pk', 'content', 'content_hash', 'log_type', 'forum_username').iterator(chunk_size=25)
+    for pk, content, content_hash, log_type, username in rows:
         if time.monotonic() > deadline:
             timed_out = True
             exhausted = False
             break
         if pk in hidden_pks:
             continue
-        result = search.evaluate(pk, content, content_hash, max_hits=0, with_verdicts=False)
+        result = search.evaluate(pk, content, content_hash, log_type, max_hits=0, with_verdicts=False)
         if result is None:
             continue
         if result['unanalyzed'] and search.statuses:
@@ -362,7 +400,7 @@ def cached_matching_logs(search, build_scope, *, scope_part, dedupe, needed, cou
     """find_matching_logs, served from a short-lived cache when an earlier scan already covers the request.
 
     `build_scope()` returns ``(scoped queryset, hidden pks, extra)`` and runs
-    only on a cache miss, since narrowing by tags or finding duplicates reads
+    only on a cache miss, since narrowing by tags or facts or finding duplicates reads
     every candidate. `extra` (e.g. tag_unanalyzed_count) is cached with the result.
     """
     key = search.cache_key(scope_part, dedupe)

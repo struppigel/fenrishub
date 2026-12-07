@@ -1849,7 +1849,8 @@ class UploadedLogAnalysis(models.Model):
     # tagging.fresh_line_tags); None means never computed.
     line_tags = models.JSONField(null=True, blank=True, default=None)
     # What listings and tag search need from `payload`, so they never decode
-    # it: {"format": payload format, "rule_ids": [...], "codes": [warning code]}.
+    # it: {"format": payload format, "log_type": payload log type, "rule_ids": [...],
+    # "codes": [warning code]}.
     # Derived from `payload` on every save (see tagging.tag_summary_of); None
     # only for rows written around save(), which readers then derive on read.
     tag_summary = models.JSONField(null=True, blank=True, default=None)
@@ -1864,17 +1865,131 @@ class UploadedLogAnalysis(models.Model):
             ),
         ]
 
+    # `payload` is only ever written through save(), never with .update() or
+    # bulk_create: save() also derives `tag_summary`, the fact rows
+    # (UploadedLogFact) and the rule hits (UploadedLogRuleHit) from it.
     def save(self, *args, **kwargs):
         from .tagging import tag_summary_of
 
         self.tag_summary = tag_summary_of(self.payload)
         update_fields = kwargs.get('update_fields')
-        if update_fields is not None and 'payload' in update_fields and 'tag_summary' not in update_fields:
+        payload_written = update_fields is None or 'payload' in update_fields
+        if payload_written and update_fields is not None and 'tag_summary' not in update_fields:
             kwargs['update_fields'] = [*update_fields, 'tag_summary']
-        super().save(*args, **kwargs)
+        with transaction.atomic():
+            super().save(*args, **kwargs)
+            if payload_written:
+                UploadedLogFact.replace_for(self)
+                UploadedLogRuleHit.replace_for(self)
 
     def __str__(self):
         return f'cached analysis for {self.upload_id} [{self.rule_set_key}]'
+
+
+class UploadedLogFact(models.Model):
+    """A fact an analysis found: on one analyzed line, or (no line) about the
+    whole log. The rows of an analysis are its payload's `facts`, written with
+    it by UploadedLogAnalysis.save(), so they are as fresh as the analysis:
+    found by the fact rules of when the log was last analyzed (a snapshot,
+    like the verdicts). Readers check the analysis is fresh (see
+    fact_service.logs_with_facts)."""
+
+    analysis = models.ForeignKey(UploadedLogAnalysis, on_delete=models.CASCADE, related_name='fact_rows')
+    # Covered by the (fact, analysis) index.
+    fact = models.ForeignKey('Fact', on_delete=models.CASCADE, related_name='log_rows', db_index=False)
+    # The analyzed-line index (position in the payload's `lines`); None for a
+    # fact about the whole log.
+    line_index = models.PositiveIntegerField(null=True, blank=True)
+    # The log page line number of that line (log_layout numbering).
+    line_no = models.PositiveIntegerField(null=True, blank=True)
+
+    class Meta:
+        ordering = ['analysis', 'fact', 'line_index']
+        indexes = [models.Index(fields=['fact', 'analysis'], name='fixlist_logfact_fact_analysis')]
+        constraints = [
+            models.UniqueConstraint(
+                fields=['analysis', 'fact', 'line_index'],
+                condition=Q(line_index__isnull=False),
+                name='uploaded_log_fact_line_unique',
+            ),
+            models.UniqueConstraint(
+                fields=['analysis', 'fact'],
+                condition=Q(line_index__isnull=True),
+                name='uploaded_log_fact_wholelog_unique',
+            ),
+        ]
+
+    def __str__(self):
+        where = 'whole log' if self.line_index is None else f'line {self.line_no}'
+        return f'fact {self.fact_id} in analysis {self.analysis_id} ({where})'
+
+    @classmethod
+    def replace_for(cls, analysis):
+        """Make `analysis`'s rows those of its payload's `facts`. Facts deleted
+        since the analysis ran are left out. Raises on failure, so the caller's
+        transaction keeps the analysis and its rows together."""
+        from .fact_index import fact_rows
+
+        payload = analysis.payload if isinstance(analysis.payload, dict) else {}
+        found = fact_rows(payload.get('facts'))
+        if found:
+            existing = set(Fact.objects.filter(pk__in={row[0] for row in found}).values_list('pk', flat=True))
+            found = [row for row in found if row[0] in existing]
+        cls.objects.filter(analysis=analysis).delete()
+        if found:
+            cls.objects.bulk_create(
+                [
+                    cls(analysis=analysis, fact_id=fact_id, line_index=line_index, line_no=line_no)
+                    for fact_id, line_index, line_no in found
+                ],
+                batch_size=1000,
+            )
+
+
+class UploadedLogRuleHit(models.Model):
+    """A classification rule an analysis credited: it decided a line, raised
+    an alert or matched the whole log (tagging.payload_rule_ids, kept in the
+    analysis's `tag_summary`). Written with the analysis by
+    UploadedLogAnalysis.save(), so it is as fresh as the analysis: a rule
+    edited since only counts once the log is analyzed again. Readers check
+    the analysis is fresh (see rule_usage)."""
+
+    analysis = models.ForeignKey(
+        UploadedLogAnalysis, on_delete=models.CASCADE, related_name='rule_hits', db_index=False,
+    )
+    rule = models.ForeignKey(
+        ClassificationRule, on_delete=models.CASCADE, related_name='log_hits', db_index=False,
+    )
+
+    class Meta:
+        # The unique constraint's index leads with `analysis` (rewrites, cascades);
+        # the other serves the counts per rule.
+        constraints = [
+            models.UniqueConstraint(fields=['analysis', 'rule'], name='uploaded_log_rule_hit_unique'),
+        ]
+        indexes = [models.Index(fields=['rule', 'analysis'], name='fixlist_rulehit_rule_analysis')]
+
+    def __str__(self):
+        return f'rule {self.rule_id} in analysis {self.analysis_id}'
+
+    @classmethod
+    def replace_for(cls, analysis):
+        """Make `analysis`'s rows the rules its `tag_summary` credits (rules
+        deleted since are left out). Only the difference is written: a new
+        analysis of a log mostly credits the same rules."""
+        wanted = set((analysis.tag_summary or {}).get('rule_ids') or ())
+        stored = set(cls.objects.filter(analysis=analysis).values_list('rule_id', flat=True))
+        if stored - wanted:
+            cls.objects.filter(analysis=analysis, rule_id__in=stored - wanted).delete()
+        # Stored rules exist (rows go with their rule); only new ones are checked.
+        new = wanted - stored
+        if new:
+            new = set(ClassificationRule.objects.filter(pk__in=new).values_list('pk', flat=True))
+        if new:
+            cls.objects.bulk_create(
+                [cls(analysis=analysis, rule_id=rule_id) for rule_id in sorted(new)],
+                batch_size=1000,
+            )
 
 
 class UploadedLogFileHash(models.Model):

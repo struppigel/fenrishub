@@ -73,6 +73,7 @@
                     </span>
                 </span>
                 <div class="tag-row-actions">
+                    <a href="{% url 'log_search' %}?facts={{ fact.pk }}"><button type="button" title="search the logs whose last analysis found this fact">logs</button></a>
                     <a href="{% url 'fact_edit' fact.pk %}"><button type="button">edit</button></a>
                     <form method="post" style="display: inline;">
                         {% csrf_token %}

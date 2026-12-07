@@ -17,7 +17,7 @@ def lower_process_priority():
     """Give this process the lowest CPU priority the OS allows.
 
     POSIX only; on Windows the admin launcher starts the process in the
-    below-normal priority class instead (see start_reanalysis_process).
+    below-normal priority class instead (see upload_utils._start_command_process).
     """
     if not hasattr(os, 'nice'):
         return

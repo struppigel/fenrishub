@@ -14,6 +14,7 @@ from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.core.cache import cache
 from django.core.paginator import Paginator
+from django.db.models.functions import Lower
 from django.http import HttpResponse
 from django.shortcuts import redirect, render
 from django.urls import reverse
@@ -22,10 +23,15 @@ from urllib.parse import urlencode
 
 from .. import regex_engine
 from ..analyzer import evaluate_regex_pattern
-from ..models import UploadedLog
-from ..rule_sets import SHARED_RULE_SET_KEY, is_restricted_key, resolve_user_rule_set_key
+from ..fact_service import facts_found_by_upload, logs_with_facts, parse_fact_ids, unanalyzed_filter
+from ..models import ClassificationRule, Fact, UploadedLog
+from ..rule_sets import (
+    SHARED_RULE_SET_KEY, home_rule_set_key, is_restricted_key, is_rule_restricted, resolve_user_rule_set_key,
+)
+from ..rule_usage import first_decided_line, logs_deciding_rules
 from ..tagging import (
-    first_tagged_line, found_tags_by_upload, logs_with_tags, parse_tag_ids, selected_tags_for_picker,
+    _fresh_analyses, first_tagged_line, found_tags_by_upload, logs_with_tags, parse_ids, parse_tag_ids,
+    selected_tags_for_picker,
 )
 from ..upload_utils import get_fresh_cached_analysis
 from .guest import deny_guests
@@ -139,34 +145,42 @@ def _base_queryset():
     return UploadedLog.objects.live()
 
 
-def _search_cache_key(query, use_regex, case_sensitive, log_type, limit, tag_ids=(), rule_set_key=''):
+def _search_cache_key(
+    query, use_regex, case_sensitive, log_type, limit, tag_ids=(), rule_set_key='', fact_ids=(), rule_ids=(),
+):
     """Cache key for one search. Hashed because queries are arbitrary user text."""
-    tags = ','.join(str(tag_id) for tag_id in sorted(tag_ids))
+    tags, facts, rules = (','.join(str(pk) for pk in sorted(ids)) for ids in (tag_ids, fact_ids, rule_ids))
     digest = hashlib.md5(
-        f'{int(use_regex)}|{int(case_sensitive)}|{limit}|{log_type}|{tags}|{rule_set_key}|{query}'.encode('utf-8')
+        f'{int(use_regex)}|{int(case_sensitive)}|{limit}|{log_type}|{tags}|{facts}|{rules}|{rule_set_key}|{query}'
+        .encode('utf-8')
     ).hexdigest()
     return f'log-search-ids:{digest}'
 
 
 def search_matching_log_ids(
     query, use_regex, limit, case_sensitive=False, log_type='',
-    tag_ids=(), rule_set_key=SHARED_RULE_SET_KEY,
+    tag_ids=(), rule_set_key=SHARED_RULE_SET_KEY, fact_ids=(), rule_ids=(),
 ):
-    """Find logs whose content matches `query` and that contain every tag in `tag_ids`.
+    """Find logs whose content matches `query`, that contain every tag in
+    `tag_ids` and every fact in `fact_ids`, and that every rule in `rule_ids` decides.
 
     Returns ``(log_ids, truncated, error, matcher, tag_unanalyzed_count)``.
     `log_ids` preserves the model's newest-first ordering and holds at most
     `limit` entries; `truncated` is True when more logs matched than the limit
     allows. The compiled `matcher` is handed back so callers can build previews
     without re-validating the pattern (regex validation benchmarks the pattern
-    and is not free); it is None for a tags-only search.
+    and is not free); it is None for a search by tags or facts only.
 
     An optional `log_type` narrows the search to one kind of log, which also
     shrinks the regex scan. Tags are looked up in the cached analyses under
     `rule_set_key` (see tagging.logs_with_tags) before any content is scanned,
     and `tag_unanalyzed_count` says how many logs had no analysis to look in.
+    Facts are looked up the same way, in the facts stored with those analyses
+    (see fact_service.logs_with_facts). Rules are looked up in the hits stored
+    with the analyses of each rule's own rule set (rule_usage.logs_deciding_rules),
+    so a rule's logs are the ones its count on the rules page says.
     """
-    if not query and not tag_ids:
+    if not query and not tag_ids and not fact_ids and not rule_ids:
         return [], False, None, None, 0
 
     matcher = None
@@ -175,7 +189,9 @@ def search_matching_log_ids(
         if error:
             return [], False, error, None, 0
 
-    cache_key = _search_cache_key(query, use_regex, case_sensitive, log_type, limit, tag_ids, rule_set_key)
+    cache_key = _search_cache_key(
+        query, use_regex, case_sensitive, log_type, limit, tag_ids, rule_set_key, fact_ids, rule_ids,
+    )
     cached = cache.get(cache_key)
     if cached is not None:
         cached_ids, cached_truncated, cached_unanalyzed = cached
@@ -185,13 +201,23 @@ def search_matching_log_ids(
     if log_type:
         scoped = scoped.filter(log_type=log_type)
 
+    # Each step searches the logs the one before left, which all had an
+    # analysis to read there, so the unanalyzed logs of the steps never overlap
+    # and add up (the fact step reads the tag step's analyses: after it, none).
     tag_unanalyzed_count = 0
-    if tag_ids:
-        tagged_ids, tag_unanalyzed_count = logs_with_tags(tag_ids, rule_set_key, scoped)
-        scoped = scoped.filter(pk__in=tagged_ids)
+    narrowed_ids = None
+    for ids, narrow in (
+        (tag_ids, lambda logs: logs_with_tags(tag_ids, rule_set_key, logs)),
+        (fact_ids, lambda logs: logs_with_facts(fact_ids, rule_set_key, logs)),
+        (rule_ids, lambda logs: logs_deciding_rules(rule_ids, logs)),
+    ):
+        if ids:
+            narrowed_ids, unanalyzed_count = narrow(scoped)
+            scoped = scoped.filter(pk__in=narrowed_ids)
+            tag_unanalyzed_count += unanalyzed_count
 
     if not query:
-        log_ids = tagged_ids[: limit + 1]
+        log_ids = narrowed_ids[: limit + 1]
     elif not use_regex and not case_sensitive:
         # Case-insensitive substring matching pushes down to the database; fetch
         # one extra id so a truncated result set is distinguishable from an
@@ -243,7 +269,8 @@ def _logs_in_id_order(log_ids, *, with_content=False):
 
 
 def _read_search_params(request):
-    """Read the search term, its mode toggles, the log type filter and the tag filter."""
+    """Read the search term, its mode toggles, the log type filter and the
+    tag, fact and rule filters."""
     log_type = request.GET.get('type', '').strip()
     if log_type not in available_log_types():
         log_type = ''
@@ -253,10 +280,21 @@ def _read_search_params(request):
         request.GET.get('case') == '1',
         log_type,
         parse_tag_ids(request.GET.getlist('tags')),
+        parse_fact_ids(request.GET.getlist('facts')),
+        _rule_filter_ids(request),
     )
 
 
-def _search_query_params(query, use_regex, case_sensitive, log_type, tag_ids=()):
+def _rule_filter_ids(request):
+    """The `rules` filter: ids of classification rules; a restricted helper
+    keeps only their own, as they see no other owner's rules."""
+    rules = ClassificationRule.objects.all()
+    if is_rule_restricted(request.user):
+        rules = rules.filter(owner=request.user)
+    return parse_ids(request.GET.getlist('rules'), rules)
+
+
+def _search_query_params(query, use_regex, case_sensitive, log_type, tag_ids=(), fact_ids=(), rule_ids=()):
     """Build the query-string params that carry a search across links."""
     params = {'q': query}
     if use_regex:
@@ -267,6 +305,10 @@ def _search_query_params(query, use_regex, case_sensitive, log_type, tag_ids=())
         params['type'] = log_type
     if tag_ids:
         params['tags'] = list(tag_ids)
+    if fact_ids:
+        params['facts'] = list(fact_ids)
+    if rule_ids:
+        params['rules'] = list(rule_ids)
     return params
 
 
@@ -287,14 +329,41 @@ def _first_tagged_hit(uploaded_log, tag_ids, rule_set_key):
     lines. None when only a whole-log rule or a warning carries the tag.
     """
     payload = _searched_analysis(uploaded_log, rule_set_key)
-    tagged_line = first_tagged_line(payload, tag_ids) if payload else None
-    if tagged_line is None:
+    return _line_preview(uploaded_log.content, first_tagged_line(payload, tag_ids) if payload else None)
+
+
+def _rule_payloads(upload_pks, rules):
+    """``{upload pk: payload}`` the rule previews read: the analyses of the
+    first rule's own rule set the search read (the same freshness test, so a
+    listed log has its payload), for a page of logs in one query."""
+    return dict(_fresh_analyses(
+        UploadedLog.objects.filter(pk__in=upload_pks), home_rule_set_key(rules[0].owner),
+    ).values_list('upload_id', 'payload'))
+
+
+def _line_preview(content, analyzed_line):
+    """Preview of the first log line whose text is `analyzed_line` (a line of
+    an analysis payload, stripped), shaped like _first_hit. Its number is found
+    in the content, since the analysis skips blank lines. None without a line."""
+    if analyzed_line is None:
         return None
-    for line_number, raw_line in enumerate(uploaded_log.content.splitlines(), start=1):
-        if raw_line.strip() == tagged_line:
+    for line_number, raw_line in enumerate((content or '').splitlines(), start=1):
+        if raw_line.strip() == analyzed_line:
             before, hit, after = _clip_preview(raw_line.rstrip('\r'), 0, 0)
             return line_number, before, hit, after
     return None
+
+
+def _first_fact_hit(content, found_facts, fact_ids):
+    """Preview of the first log page line one of `fact_ids` was found on (from
+    the log's stored facts, facts_found_by_upload), shaped like _first_hit.
+    None when the facts are only about the whole log."""
+    line_no = min((no for fact in found_facts if fact['id'] in fact_ids for no in fact['line_nos'] if no), default=None)
+    lines = (content or '').split('\n')
+    if line_no is None or line_no > len(lines):
+        return None
+    before, hit, after = _clip_preview(lines[line_no - 1].rstrip('\r'), 0, 0)
+    return line_no, before, hit, after
 
 
 def available_log_types():
@@ -312,34 +381,51 @@ def available_log_types():
 @require_http_methods(["GET"])
 def log_search_view(request):
     """Search the contents of every uploaded log and preview the first hit."""
-    query, use_regex, case_sensitive, log_type, tag_ids = _read_search_params(request)
+    query, use_regex, case_sensitive, log_type, tag_ids, fact_ids, rule_ids = _read_search_params(request)
     rule_set_key = resolve_user_rule_set_key(request.user)
 
     log_ids, truncated, error, matcher, tag_unanalyzed_count = search_matching_log_ids(
-        query, use_regex, SEARCH_MATCH_LIMIT, case_sensitive, log_type, tag_ids, rule_set_key,
+        query, use_regex, SEARCH_MATCH_LIMIT, case_sensitive, log_type, tag_ids, rule_set_key, fact_ids, rule_ids,
     )
+    rules_by_pk = ClassificationRule.objects.select_related('owner__fenris_profile').in_bulk(rule_ids)
+    selected_rules = [rules_by_pk[pk] for pk in rule_ids if pk in rules_by_pk]
 
     page_obj = Paginator(log_ids, RESULTS_PER_PAGE).get_page(request.GET.get('page'))
     results = []
     if page_obj.object_list:
         page_logs = _logs_in_id_order(list(page_obj.object_list), with_content=True)
-        tags_by_upload = found_tags_by_upload([log.pk for log in page_logs], rule_set_key)
+        page_pks = [log.pk for log in page_logs]
+        tags_by_upload = found_tags_by_upload(page_pks, rule_set_key)
+        facts_by_upload = facts_found_by_upload(page_pks, rule_set_key)
+        rule_payloads = _rule_payloads(page_pks, selected_rules) if selected_rules and not matcher else {}
         for uploaded_log in page_logs:
             if matcher:
                 hit = _first_hit(uploaded_log.content, matcher)
-            else:
+            elif selected_rules:
+                # Preview of the first line one of the rules decided.
+                hit = _line_preview(uploaded_log.content, first_decided_line(
+                    rule_payloads.get(uploaded_log.pk), [rule.pk for rule in selected_rules],
+                ))
+            elif tag_ids:
                 hit = _first_tagged_hit(uploaded_log, tag_ids, rule_set_key)
+            else:
+                hit = _first_fact_hit(uploaded_log.content, facts_by_upload.get(uploaded_log.pk, []), fact_ids)
             results.append({
                 'log': uploaded_log,
                 # Every tag found in the log, by name; none without a cached analysis.
                 'tags': tags_by_upload.get(uploaded_log.pk, []),
+                # The facts stored with that analysis, by name.
+                'facts': facts_by_upload.get(uploaded_log.pk, []),
                 'line_number': hit[0] if hit else None,
                 'before': hit[1] if hit else '',
                 'hit': hit[2] if hit else '',
                 'after': hit[3] if hit else '',
             })
 
-    query_params = _search_query_params(query, use_regex, case_sensitive, log_type, tag_ids)
+    query_params = _search_query_params(query, use_regex, case_sensitive, log_type, tag_ids, fact_ids, rule_ids)
+    fact_choices = list(Fact.objects.order_by(Lower('name')).values('pk', 'name'))
+    by_pk = {fact['pk']: fact for fact in fact_choices}
+    selected_facts = [by_pk[pk] for pk in fact_ids if pk in by_pk]
 
     return render(request, 'log_search.html', {
         'search_query': query,
@@ -348,6 +434,12 @@ def log_search_view(request):
         'log_type_filter': log_type,
         'log_types': available_log_types(),
         'selected_tags': selected_tags_for_picker(tag_ids),
+        'fact_choices': fact_choices,
+        # The picker shows the first; more facts (from a link) ride along hidden.
+        'selected_facts': selected_facts,
+        'picked_fact_id': selected_facts[0]['pk'] if selected_facts else None,
+        'selected_rules': selected_rules,
+        'unanalyzed_filter': unanalyzed_filter(tag_ids, fact_ids, rule_ids),
         'tag_unanalyzed_count': tag_unanalyzed_count,
         'search_error': error,
         'results': results,
@@ -372,7 +464,7 @@ def log_search_download_view(request):
     `selected_upload_ids` it bundles exactly those logs, so the user can cherry-pick
     across result pages.
     """
-    query, use_regex, case_sensitive, log_type, tag_ids = _read_search_params(request)
+    query, use_regex, case_sensitive, log_type, tag_ids, fact_ids, rule_ids = _read_search_params(request)
     selected_upload_ids = [
         value.strip() for value in request.GET.getlist('selected_upload_ids') if value.strip()
     ]
@@ -387,7 +479,7 @@ def log_search_download_view(request):
     else:
         log_ids, _, error, _matcher, _unanalyzed = search_matching_log_ids(
             query, use_regex, ZIP_MATCH_LIMIT, case_sensitive, log_type,
-            tag_ids, resolve_user_rule_set_key(request.user),
+            tag_ids, resolve_user_rule_set_key(request.user), fact_ids, rule_ids,
         )
         logs = _logs_in_id_order(log_ids, with_content=True) if log_ids else []
 
@@ -399,7 +491,7 @@ def log_search_download_view(request):
         else:
             fallback_message = 'No logs matched this search.'
         messages.error(request, fallback_message)
-        params = _search_query_params(query, use_regex, case_sensitive, log_type, tag_ids)
+        params = _search_query_params(query, use_regex, case_sensitive, log_type, tag_ids, fact_ids, rule_ids)
         return redirect(f"{reverse('log_search')}?{urlencode(params, doseq=True)}")
 
     response = HttpResponse(build_uploaded_logs_zip(logs), content_type='application/zip')

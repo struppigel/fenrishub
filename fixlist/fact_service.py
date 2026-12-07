@@ -166,6 +166,118 @@ def attach_fact_info(payload):
     return {**payload, 'facts': served}
 
 
+# --- Facts stored with analyses (UploadedLogFact) ---------------------------
+#
+# The rows are a snapshot of when each log was last analyzed. They are read
+# from the cached analysis a tag search reads (tagging._searched_rows): fresh
+# for the log's current content and payload format, the viewer's rule set
+# first, then the shared one for logs the viewer has none for (never for a
+# restricted helper). Like the tag search, the payload's log type is not
+# compared.
+
+def parse_fact_ids(values):
+    """Ids of existing facts among `values` (strings or ints), in their given order."""
+    from .tagging import parse_ids
+
+    return parse_ids(values, Fact.objects)
+
+
+def unanalyzed_filter(tag_ids, fact_ids, rule_ids=()):
+    """What logs without a fresh analysis were not searched for, as the
+    unanalyzed note words it: the kinds searched, joined by "or" ("tags" when none)."""
+    kinds = [name for name, ids in (('tags', tag_ids), ('facts', fact_ids), ('rules', rule_ids)) if ids]
+    return ' or '.join(kinds) or 'tags'
+
+
+def _searched_analyses(candidates, rule_set_key):
+    from .rule_sets import is_restricted_key
+    from .tagging import _searched_rows
+
+    return _searched_rows(candidates, rule_set_key, is_restricted_key(rule_set_key))
+
+
+def logs_with_facts(fact_ids, rule_set_key, candidates):
+    """The uploads among `candidates` whose analysis found every fact in `fact_ids`.
+
+    Returns ``(upload_pks, unanalyzed_count)`` like tagging.logs_with_tags:
+    the matching primary keys in the order of `candidates`, and how many
+    analyzable candidates had no fresh cached analysis to read.
+    """
+    from django.db.models import Count, Q
+
+    from .tagging import count_unanalyzed
+
+    fact_ids = list(dict.fromkeys(fact_ids))
+    candidate_pks = list(candidates.values_list('pk', flat=True))
+    if not fact_ids:
+        return candidate_pks, 0
+    analyzed = set()
+    matched = set()
+    found = Count('fact_rows__fact', filter=Q(fact_rows__fact__in=fact_ids), distinct=True)
+    for analyses in _searched_analyses(candidates, rule_set_key):
+        # One query per row set: every analyzed log, with how many of the facts it has.
+        for upload_pk, count in analyses.annotate(_found=found).values_list('upload_id', '_found'):
+            analyzed.add(upload_pk)
+            if count == len(fact_ids):
+                matched.add(upload_pk)
+    return [pk for pk in candidate_pks if pk in matched], count_unanalyzed(candidates, analyzed)
+
+
+def _stored_fact_rows(upload_pks, rule_set_key, fact_ids=None):
+    """``(upload_pk, fact_id, line_index, line_no)`` of the fact rows of each
+    upload's searched analysis; only `fact_ids` when given."""
+    from .models import UploadedLog, UploadedLogFact
+
+    upload_pks = list(upload_pks)
+    if not upload_pks or (fact_ids is not None and not fact_ids):
+        return []
+    candidates = UploadedLog.objects.filter(pk__in=upload_pks)
+    rows = []
+    for analyses in _searched_analyses(candidates, rule_set_key):
+        found = UploadedLogFact.objects.filter(analysis__in=analyses.values('pk'))
+        if fact_ids is not None:
+            found = found.filter(fact_id__in=list(fact_ids))
+        rows.extend(found.values_list('analysis__upload_id', 'fact_id', 'line_index', 'line_no'))
+    return rows
+
+
+def facts_found_by_upload(upload_pks, rule_set_key, fact_ids=None):
+    """``{upload_pk: [{id, name, line_count, line_indexes, line_nos, wholelog}]}``:
+    the facts stored for each log (only `fact_ids` when given), by name. A
+    fixed number of queries for any number of logs; a log without a fresh
+    cached analysis gets none."""
+    upload_pks = list(upload_pks)
+    by_upload = {pk: {} for pk in upload_pks}
+    for upload_pk, fact_id, line_index, line_no in _stored_fact_rows(upload_pks, rule_set_key, fact_ids):
+        entry = by_upload[upload_pk].setdefault(fact_id, {'lines': [], 'wholelog': False})
+        if line_index is None:
+            entry['wholelog'] = True
+        else:
+            entry['lines'].append((line_index, line_no))
+    names = dict(
+        Fact.objects.filter(pk__in={fact_id for found in by_upload.values() for fact_id in found})
+        .values_list('pk', 'name')
+    )
+    result = {}
+    for upload_pk, found in by_upload.items():
+        items = []
+        for fact_id, entry in found.items():
+            if fact_id not in names:
+                continue
+            lines = sorted(entry['lines'])
+            items.append({
+                'id': fact_id,
+                'name': names[fact_id],
+                'line_count': len(lines),
+                'line_indexes': [index for index, _no in lines],
+                'line_nos': [no for _index, no in lines],
+                'wholelog': entry['wholelog'],
+            })
+        result[upload_pk] = sorted(items, key=lambda item: item['name'].lower())
+    return result
+
+
+
 def invalidate_if_tags_referenced(tag_ids):
     """Rule tag membership changed for `tag_ids`. When a fact counts one of
     these tags, or a rule condition names one, the rules feeding it changed,

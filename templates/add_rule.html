@@ -311,6 +311,10 @@
         margin-bottom: 8px;
     }
 
+    #ruleUsage {
+        margin-bottom: 8px;
+    }
+
     .regex-warning .pattern {
         font-family: monospace;
         font-size: 11px;
@@ -380,6 +384,9 @@ textarea has no name, so it is never submitted.
         <h2 id="ruleHeading">{% if editing %}edit{% else %}add{% endif %} {% if form_record_fact %}fact {% endif %}rule</h2>
         {% if editing and rule.owner_id != request.user.id %}
         <div id="ruleOwnerNote" class="regex-warning">editing a rule owned by {{ rule.owner.username|default:"another user" }}; they stay the owner</div>
+        {% endif %}
+        {% if rule_log_count is not None %}
+        <div id="ruleUsage" class="rule-usage" title="logs this rule decides in its rule set; rescan to update">{% include "partials/rule_usage.html" with count=rule_log_count %} as last analyzed</div>
         {% endif %}
             <div class="form-group" id="ruleStatusGroup">
                 <label for="ruleStatus">{% if fact_mode_offered %}status / rule type{% else %}status{% endif %}</label>

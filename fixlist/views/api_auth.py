@@ -64,7 +64,12 @@ TARGET_MAX_CHARS = 200
 # Version 7: match units (match_unit "line" / "block" on rule read / write and
 # in the dry run) replace apply_to_block, still read on write as an alias;
 # Spor parsed types (spor_run, spor_task, ...) in only_entry_types.
-API_VERSION = 7
+# Version 8: the facts stored with each analysis: the `facts` filter of the
+# upload list (with facts_found), search and get_analysis, and the line fields
+# fact_ids / facts.
+# Version 9: the rules each analysis credited: log_count on rules, the rule
+# list's unused filter and usage sort, and the `rules` filter of the upload list.
+API_VERSION = 9
 API_VERSION_HEADER = 'X-FenrisHub-Api-Version'
 
 
