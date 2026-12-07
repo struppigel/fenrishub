@@ -69,12 +69,7 @@ def linked(links, no):
     return {entry['line_no']: entry.get('match') for entry in links.get(str(no), ())}
 
 
-class TierTests(SimpleTestCase):
-    def test_the_new_flags_have_their_tiers(self):
-        for flag in ('!reset-hook', '!new-in-windows', '!local-proxy', '!root-cert', '!settings-hidden', '!unpacked-extension'):
-            self.assertEqual(spor_log.flag_tier(flag), 'strong', flag)
-        for flag in ('!reset-config', '!proxy', '!dev-mode', '!custom-root', '!settings-changed'):
-            self.assertEqual(spor_log.flag_tier(flag), 'info', flag)
+# The new flags' tiers are rows of test_spor_v4.FlagTierTests.TIERS.
 
 
 class HookTests(SimpleTestCase):

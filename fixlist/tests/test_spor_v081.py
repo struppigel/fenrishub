@@ -118,14 +118,8 @@ class ShapeTests(SimpleTestCase):
         self.assertEqual(item.item, STEAM)
         self.assertTrue(item.rest.startswith('invalid signature: file changed'))
 
-    def test_the_new_flags_have_their_tiers(self):
-        self.assertEqual(spor_log.flag_tier('!abused-tld'), 'hint')
-        for flag in ('!interpreter-outside', '!renamed-persisted', '!defender-detected', '!in-defender-exclusion',
-                     '!invalid-signature', '!vulnerable-driver', '!random-name', '!hidden-task'):
-            self.assertEqual(spor_log.flag_tier(flag), 'strong', flag)
-        for flag in ('!remote-access', '!account-change', '!history-deleted', '!disk-image', '!upload', '!new-service',
-                     '!task-deleted', '!startup-item'):
-            self.assertEqual(spor_log.flag_tier(flag), 'info', flag)
+    def test_the_new_flags_worst_tier(self):
+        # Each new flag's own tier is a row of test_spor_v4.FlagTierTests.TIERS.
         self.assertEqual(spor_log.worst_tier(['!new-service', '!lolbin']), 'info')
         self.assertEqual(spor_log.worst_tier(['!new-service', '!sideload']), 'strong')
 

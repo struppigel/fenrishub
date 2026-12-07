@@ -140,49 +140,28 @@ class SharingAndDownloadTests(TestCase):
         with self.assertRaises(Http404):
             shared_fixlist_view(request, token=self.fixlist.share_token)
 
-    def test_download_returns_404_for_anonymous_when_fixlist_disabled(self):
+    def test_disabled_fixlist_access_by_viewer(self):
+        # A disabled fixlist is hidden from anonymous guests only; any logged-in user still reaches it.
+        # (endpoint, client method, logged in as another user?, expected status)
+        rows = [
+            ("download_fixlist", "get", False, 404),
+            ("copy_api", "post", False, 404),
+            ("shared_fixlist", "get", True, 200),
+            ("download_fixlist", "get", True, 200),
+            ("copy_api", "post", True, 200),
+        ]
         self.fixlist.is_public = False
         self.fixlist.save(update_fields=["is_public"])
+        bob = User.objects.create_user(username="bob", password="password123")
+        for endpoint, method, as_other_user, expected_status in rows:
+            with self.subTest(endpoint=endpoint, viewer="other user" if as_other_user else "anonymous"):
+                self.client.logout()
+                if as_other_user:
+                    self.client.force_login(bob)
 
-        response = self.client.get(reverse("download_fixlist", args=[self.fixlist.share_token]))
-        self.assertEqual(response.status_code, 404)
+                response = getattr(self.client, method)(reverse(endpoint, args=[self.fixlist.share_token]))
 
-    def test_copy_api_returns_404_for_anonymous_when_fixlist_disabled(self):
-        self.fixlist.is_public = False
-        self.fixlist.save(update_fields=["is_public"])
-
-        response = self.client.post(reverse("copy_api", args=[self.fixlist.share_token]))
-        self.assertEqual(response.status_code, 404)
-
-    def test_shared_view_allows_other_logged_in_user_when_fixlist_disabled(self):
-        self.fixlist.is_public = False
-        self.fixlist.save(update_fields=["is_public"])
-        User.objects.create_user(username="bob", password="password123")
-        self.client.login(username="bob", password="password123")
-
-        response = self.client.get(reverse("shared_fixlist", args=[self.fixlist.share_token]))
-
-        self.assertEqual(response.status_code, 200)
-
-    def test_download_allows_other_logged_in_user_when_fixlist_disabled(self):
-        self.fixlist.is_public = False
-        self.fixlist.save(update_fields=["is_public"])
-        User.objects.create_user(username="bob", password="password123")
-        self.client.login(username="bob", password="password123")
-
-        response = self.client.get(reverse("download_fixlist", args=[self.fixlist.share_token]))
-
-        self.assertEqual(response.status_code, 200)
-
-    def test_copy_api_allows_other_logged_in_user_when_fixlist_disabled(self):
-        self.fixlist.is_public = False
-        self.fixlist.save(update_fields=["is_public"])
-        User.objects.create_user(username="bob", password="password123")
-        self.client.login(username="bob", password="password123")
-
-        response = self.client.post(reverse("copy_api", args=[self.fixlist.share_token]))
-
-        self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.status_code, expected_status)
 
     def test_shared_page_does_not_inline_content_into_js_template_literal(self):
         """Fixlist content with PowerShell ${...} must not break the inline script.

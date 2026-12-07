@@ -5,7 +5,7 @@ Before this fix, runkey, service, and activesetup extractors used
 truncated companies like `Intel(R)` to `Intel(R` (61+ such cases in the live DB).
 """
 
-from django.test import TestCase
+from django.test import SimpleTestCase
 
 from ..frst_extractors import (
     extract_frst_activesetup,
@@ -14,87 +14,83 @@ from ..frst_extractors import (
 )
 
 
-class ServiceExtractorNestedParensTests(TestCase):
-    def test_lenovo_beijing(self):
-        line = (
+class CompanyCaptureNestedParensTests(SimpleTestCase):
+    # (old test name, extractor, line, expected company)
+    CASES = [
+        (
+            'service_lenovo_beijing',
+            extract_frst_service,
             r"R1 hotfixplatform; C:\Windows\system32\drivers\hotfixplatform.sys "
-            r"[46168 2024-09-24] (Lenovo (Beijing) Limited -> )"
-        )
-        entry = extract_frst_service(line)
-        self.assertIsNotNone(entry)
-        self.assertEqual(entry.company, "Lenovo (Beijing) Limited ->")
-
-    def test_realix_tm(self):
-        line = (
+            r"[46168 2024-09-24] (Lenovo (Beijing) Limited -> )",
+            "Lenovo (Beijing) Limited ->",
+        ),
+        (
+            'service_realix_tm',
+            extract_frst_service,
             r"R1 HWiNFO32; C:\Windows\SysWOW64\drivers\HWiNFO64A.SYS "
-            r"[27552 2017-12-19] (Martin Malik - REALiX -> REALiX(tm))"
-        )
-        entry = extract_frst_service(line)
-        self.assertIsNotNone(entry)
-        self.assertEqual(entry.company, "Martin Malik - REALiX -> REALiX(tm)")
-
-    def test_netease_hangzhou(self):
-        line = (
+            r"[27552 2017-12-19] (Martin Malik - REALiX -> REALiX(tm))",
+            "Martin Malik - REALiX -> REALiX(tm)",
+        ),
+        (
+            'service_netease_hangzhou',
+            extract_frst_service,
             r"R1 MuMuVMMDrv; C:\Program Files\MuMuVMMVbox\LoadedDrivers\MuMuVMMDrv.sys "
-            r"[366808 2025-09-10] (NetEase (Hangzhou) Network Co., Ltd -> NetEase Corporation)"
-        )
-        entry = extract_frst_service(line)
-        self.assertIsNotNone(entry)
-        self.assertEqual(
-            entry.company, "NetEase (Hangzhou) Network Co., Ltd -> NetEase Corporation"
-        )
-
-    def test_microsoft_with_inner_parens(self):
-        line = (
+            r"[366808 2025-09-10] (NetEase (Hangzhou) Network Co., Ltd -> NetEase Corporation)",
+            "NetEase (Hangzhou) Network Co., Ltd -> NetEase Corporation",
+        ),
+        (
+            'service_microsoft_with_inner_parens',
+            extract_frst_service,
             r"R1 netfilter2; C:\WINDOWS\System32\drivers\netfilter2.sys "
             r"[79504 2017-03-13] "
-            r"(Microsoft Windows Hardware Compatibility Publisher -> Windows (R) Win 7 DDK provider)"
-        )
-        entry = extract_frst_service(line)
-        self.assertIsNotNone(entry)
-        self.assertEqual(
-            entry.company,
+            r"(Microsoft Windows Hardware Compatibility Publisher -> Windows (R) Win 7 DDK provider)",
             "Microsoft Windows Hardware Compatibility Publisher -> Windows (R) Win 7 DDK provider",
-        )
-
-    def test_qualcomm_test_only_marker(self):
-        line = (
+        ),
+        (
+            'service_qualcomm_test_only_marker',
+            extract_frst_service,
             r"R1 QcSOCPartition; "
             r"C:\WINDOWS\System32\DriverStore\FileRepository\qcsocpartition.inf_arm64_ab0ef651cc2c31ea\QcSOCPartition.sys "
             r"[278912 2021-08-27] "
-            r"(Windows OEM Test Cert 2017 (TEST ONLY) -> Qualcomm Technologies, Inc.)"
-        )
-        entry = extract_frst_service(line)
-        self.assertIsNotNone(entry)
-        self.assertEqual(
-            entry.company,
+            r"(Windows OEM Test Cert 2017 (TEST ONLY) -> Qualcomm Technologies, Inc.)",
             "Windows OEM Test Cert 2017 (TEST ONLY) -> Qualcomm Technologies, Inc.",
-        )
-
-    def test_company_capture_unchanged_for_simple_case(self):
-        line = (
+        ),
+        (
+            'service_company_capture_unchanged_for_simple_case',
+            extract_frst_service,
             r"R2 OneApp.IGCC.WinService; "
             r"C:\Program Files (x86)\Intel\OneApp\IGCC.WinService.exe "
-            r"[123456 2024-01-01] (Intel Corporation -> Intel Corporation)"
-        )
-        entry = extract_frst_service(line)
-        self.assertIsNotNone(entry)
-        self.assertEqual(entry.company, "Intel Corporation -> Intel Corporation")
-
-
-class RunkeyExtractorNestedParensTests(TestCase):
-    def test_intel_r_rapid_storage(self):
-        line = (
+            r"[123456 2024-01-01] (Intel Corporation -> Intel Corporation)",
+            "Intel Corporation -> Intel Corporation",
+        ),
+        (
+            'runkey_intel_r_rapid_storage',
+            extract_frst_runkey,
             r"HKLM\...\Run: [IAStorIcon] => "
             r"C:\Program Files\Intel\Intel(R) Rapid Storage Technology\IAStorIcon.exe "
-            r"[321096 2017-07-26] (Intel(R) Rapid Storage Technology -> Intel Corporation)"
-        )
-        entry = extract_frst_runkey(line)
-        self.assertIsNotNone(entry)
-        self.assertEqual(
-            entry.company, "Intel(R) Rapid Storage Technology -> Intel Corporation"
-        )
+            r"[321096 2017-07-26] (Intel(R) Rapid Storage Technology -> Intel Corporation)",
+            "Intel(R) Rapid Storage Technology -> Intel Corporation",
+        ),
+        (
+            'activesetup_lenovo_beijing',
+            extract_frst_activesetup,
+            r"HKLM\Software\Microsoft\Active Setup\Installed Components: "
+            r"[{7D2B3E1D-D096-4594-9D8F-A6667F12E0AC}] -> "
+            r"C:\Program Files (x86)\Lenovo\SLBrowser\9.0.7.12231\Installer\chrmstp.exe "
+            r"[2025-12-23] (Lenovo (Beijing) Limited -> Lenovo)",
+            "Lenovo (Beijing) Limited -> Lenovo",
+        ),
+    ]
 
+    def test_company_capture_keeps_nested_parens(self):
+        for name, extractor, line, company in self.CASES:
+            with self.subTest(name):
+                entry = extractor(line)
+                self.assertIsNotNone(entry)
+                self.assertEqual(entry.company, company)
+
+
+class RunkeyExtractorNestedParensTests(SimpleTestCase):
     def test_steam_concatenated_with_trailing_paren_group(self):
         # Real-world concatenated runkey line where the company is followed by
         # another `(...)` group (process-style continuation). The company must
@@ -114,7 +110,7 @@ class RunkeyExtractorNestedParensTests(TestCase):
         self.assertEqual(entry.company, "Valve Corp. -> Valve Corporation")
 
 
-class RunkeyArgumentsSplitTests(TestCase):
+class RunkeyArgumentsSplitTests(SimpleTestCase):
     """When a runkey value embeds a binary + args, the filepath must hold only
     the binary and `arguments` must capture the rest. Pre-fix, lines without a
     `[date]` block dumped everything into filepath."""
@@ -133,35 +129,26 @@ class RunkeyArgumentsSplitTests(TestCase):
         self.assertIn("powershell.exe", entry.arguments)
         self.assertNotIn("(No File)", entry.arguments)
 
-    def test_quoted_path_with_arg_splits(self):
-        line = (
-            r"HKLM\...\Run: [Foo] => "
-            r'"C:\Program Files\App\app.exe" -arg [123 2024-01-01] (Co)'
-        )
-        entry = extract_frst_runkey(line)
-        self.assertIsNotNone(entry)
-        self.assertEqual(entry.filepath, r"C:\Program Files\App\app.exe")
-        self.assertEqual(entry.arguments, "-arg")
-
-    def test_no_args_leaves_arguments_empty(self):
-        line = (
-            r"HKLM\...\Run: [Foo] => "
-            r"C:\Program Files\App\app.exe [123 2024-01-01] (Co)"
-        )
-        entry = extract_frst_runkey(line)
-        self.assertIsNotNone(entry)
-        self.assertEqual(entry.filepath, r"C:\Program Files\App\app.exe")
-        self.assertEqual(entry.arguments, "")
-
-
-class ActivesetupExtractorNestedParensTests(TestCase):
-    def test_lenovo_beijing(self):
-        line = (
-            r"HKLM\Software\Microsoft\Active Setup\Installed Components: "
-            r"[{7D2B3E1D-D096-4594-9D8F-A6667F12E0AC}] -> "
-            r"C:\Program Files (x86)\Lenovo\SLBrowser\9.0.7.12231\Installer\chrmstp.exe "
-            r"[2025-12-23] (Lenovo (Beijing) Limited -> Lenovo)"
-        )
-        entry = extract_frst_activesetup(line)
-        self.assertIsNotNone(entry)
-        self.assertEqual(entry.company, "Lenovo (Beijing) Limited -> Lenovo")
+    def test_filepath_and_arguments_split(self):
+        cases = [
+            (
+                'quoted_path_with_arg_splits',
+                r"HKLM\...\Run: [Foo] => "
+                r'"C:\Program Files\App\app.exe" -arg [123 2024-01-01] (Co)',
+                r"C:\Program Files\App\app.exe",
+                "-arg",
+            ),
+            (
+                'no_args_leaves_arguments_empty',
+                r"HKLM\...\Run: [Foo] => "
+                r"C:\Program Files\App\app.exe [123 2024-01-01] (Co)",
+                r"C:\Program Files\App\app.exe",
+                "",
+            ),
+        ]
+        for name, line, filepath, arguments in cases:
+            with self.subTest(name):
+                entry = extract_frst_runkey(line)
+                self.assertIsNotNone(entry)
+                self.assertEqual(entry.filepath, filepath)
+                self.assertEqual(entry.arguments, arguments)

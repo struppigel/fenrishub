@@ -1,6 +1,8 @@
+from contextlib import contextmanager
 from datetime import timedelta
 
 from django.contrib.auth.models import User
+from django.db import transaction
 from django.test import TestCase
 from django.urls import reverse
 from django.utils import timezone
@@ -1526,7 +1528,7 @@ class InfectionCaseTrainingModeTests(TestCase):
 class AutoCloseStaleCasesTests(TestCase):
     def setUp(self):
         self.user = User.objects.create_user(username='alice', password='password123')
-        self.client.login(username='alice', password='password123')
+        self.client.force_login(self.user)
         self.stale_time = timezone.now() - timedelta(days=31)
         self.recent_time = timezone.now() - timedelta(days=29)
 
@@ -1544,118 +1546,115 @@ class AutoCloseStaleCasesTests(TestCase):
         UploadedLog.objects.filter(pk=log.pk).update(created_at=when)
         return log
 
-    def test_case_with_old_log_is_closed(self):
-        case = InfectionCase.objects.create(owner=self.user, username='target_user', auto_assign_new_items=False)
-        self._backdate_case(case, self.stale_time)
-        log = self._make_log('autoclose-old-log', self.stale_time)
-        InfectionCaseLog.objects.create(case=case, uploaded_log=log, added_by=self.user)
-
-        _autoclose_stale_cases()
-
-        case.refresh_from_db()
-        self.assertEqual(case.status, InfectionCase.STATUS_CLOSED)
-
-    def test_case_with_recent_log_stays_open(self):
-        case = InfectionCase.objects.create(owner=self.user, username='target_user', auto_assign_new_items=False)
-        self._backdate_case(case, self.stale_time)
-        log = self._make_log('autoclose-recent-log', self.recent_time)
-        InfectionCaseLog.objects.create(case=case, uploaded_log=log, added_by=self.user)
-
-        _autoclose_stale_cases()
-
-        case.refresh_from_db()
-        self.assertEqual(case.status, InfectionCase.STATUS_OPEN)
-
-    def test_case_with_recent_note_stays_open(self):
-        case = InfectionCase.objects.create(owner=self.user, username='target_user', auto_assign_new_items=False)
-        self._backdate_case(case, self.stale_time)
-        note = InfectionCaseNote.objects.create(case=case, content='still working', created_by=self.user)
-        InfectionCaseNote.objects.filter(pk=note.pk).update(created_at=self.recent_time)
-
-        _autoclose_stale_cases()
-
-        case.refresh_from_db()
-        self.assertEqual(case.status, InfectionCase.STATUS_OPEN)
-
-    def test_empty_case_closed_when_created_long_ago(self):
-        case = InfectionCase.objects.create(owner=self.user, username='target_user', auto_assign_new_items=False)
-        self._backdate_case(case, self.stale_time)
-
-        _autoclose_stale_cases()
-
-        case.refresh_from_db()
-        self.assertEqual(case.status, InfectionCase.STATUS_CLOSED)
-
-    def test_empty_recent_case_stays_open(self):
-        case = InfectionCase.objects.create(owner=self.user, username='target_user', auto_assign_new_items=False)
-        self._backdate_case(case, self.recent_time)
-
-        _autoclose_stale_cases()
-
-        case.refresh_from_db()
-        self.assertEqual(case.status, InfectionCase.STATUS_OPEN)
-
-    def test_stale_training_case_is_not_closed(self):
-        case = InfectionCase.objects.create(owner=self.user, username='target_user', is_training=True)
-        self._backdate_case(case, self.stale_time)
-
-        _autoclose_stale_cases()
-
-        case.refresh_from_db()
-        self.assertEqual(case.status, InfectionCase.STATUS_OPEN)
-
-    def test_already_closed_and_soft_deleted_cases_are_untouched(self):
-        soft_deleted = InfectionCase.objects.create(
-            owner=self.user,
-            username='target_user',
-            auto_assign_new_items=False,
-            deleted_at=timezone.now(),
+    def _case(self, **fields):
+        return InfectionCase.objects.create(
+            owner=self.user, username='target_user', auto_assign_new_items=False, **fields,
         )
-        self._backdate_case(soft_deleted, self.stale_time)
 
-        closed = _autoclose_stale_cases()
+    @contextmanager
+    def _rolled_back(self):
+        """A savepoint per table row, rolled back so no row sees another row's cases."""
+        with transaction.atomic():
+            yield
+            transaction.set_rollback(True)
 
-        self.assertEqual(closed, 0)
+    def test_autoclose_sets_case_status(self):
+        def case_with_old_log():
+            case = self._case()
+            self._backdate_case(case, self.stale_time)
+            log = self._make_log('autoclose-old-log', self.stale_time)
+            InfectionCaseLog.objects.create(case=case, uploaded_log=log, added_by=self.user)
+            return case
 
-    def test_old_log_with_recent_fixlist_stays_open(self):
-        case = InfectionCase.objects.create(owner=self.user, username='target_user', auto_assign_new_items=False)
-        self._backdate_case(case, self.stale_time)
-        old_log = self._make_log('mixed-old-log', self.stale_time)
-        InfectionCaseLog.objects.create(case=case, uploaded_log=old_log, added_by=self.user)
-        fixlist = Fixlist.objects.create(owner=self.user, username='target_user', content='fix')
-        Fixlist.objects.filter(pk=fixlist.pk).update(created_at=self.recent_time)
-        InfectionCaseFixlist.objects.create(case=case, fixlist=fixlist, added_by=self.user)
+        def case_with_recent_log():
+            case = self._case()
+            self._backdate_case(case, self.stale_time)
+            log = self._make_log('autoclose-recent-log', self.recent_time)
+            InfectionCaseLog.objects.create(case=case, uploaded_log=log, added_by=self.user)
+            return case
 
-        _autoclose_stale_cases()
+        def case_with_recent_note():
+            case = self._case()
+            self._backdate_case(case, self.stale_time)
+            note = InfectionCaseNote.objects.create(case=case, content='still working', created_by=self.user)
+            InfectionCaseNote.objects.filter(pk=note.pk).update(created_at=self.recent_time)
+            return case
 
-        case.refresh_from_db()
-        self.assertEqual(case.status, InfectionCase.STATUS_OPEN)
+        def empty_case_created_long_ago():
+            case = self._case()
+            self._backdate_case(case, self.stale_time)
+            return case
 
-    def test_returns_count_of_closed_cases(self):
-        first = InfectionCase.objects.create(owner=self.user, username='u1', auto_assign_new_items=False)
-        second = InfectionCase.objects.create(owner=self.user, username='u2', auto_assign_new_items=False)
-        self._backdate_case(first, self.stale_time)
-        self._backdate_case(second, self.stale_time)
+        def empty_recent_case():
+            case = self._case()
+            self._backdate_case(case, self.recent_time)
+            return case
 
-        self.assertEqual(_autoclose_stale_cases(), 2)
+        def stale_training_case():
+            case = InfectionCase.objects.create(owner=self.user, username='target_user', is_training=True)
+            self._backdate_case(case, self.stale_time)
+            return case
 
-    def test_stale_case_reopened_recently_stays_open(self):
-        case = InfectionCase.objects.create(owner=self.user, username='target_user', auto_assign_new_items=False)
-        InfectionCase.objects.filter(pk=case.pk).update(created_at=self.stale_time, reopened_at=self.recent_time)
+        def old_log_with_recent_fixlist():
+            case = self._case()
+            self._backdate_case(case, self.stale_time)
+            old_log = self._make_log('mixed-old-log', self.stale_time)
+            InfectionCaseLog.objects.create(case=case, uploaded_log=old_log, added_by=self.user)
+            fixlist = Fixlist.objects.create(owner=self.user, username='target_user', content='fix')
+            Fixlist.objects.filter(pk=fixlist.pk).update(created_at=self.recent_time)
+            InfectionCaseFixlist.objects.create(case=case, fixlist=fixlist, added_by=self.user)
+            return case
 
-        _autoclose_stale_cases()
+        def stale_case_reopened_recently():
+            case = self._case()
+            InfectionCase.objects.filter(pk=case.pk).update(created_at=self.stale_time, reopened_at=self.recent_time)
+            return case
 
-        case.refresh_from_db()
-        self.assertEqual(case.status, InfectionCase.STATUS_OPEN)
+        def stale_case_reopened_long_ago():
+            case = self._case()
+            InfectionCase.objects.filter(pk=case.pk).update(created_at=self.stale_time, reopened_at=self.stale_time)
+            return case
 
-    def test_stale_case_reopened_long_ago_is_closed(self):
-        case = InfectionCase.objects.create(owner=self.user, username='target_user', auto_assign_new_items=False)
-        InfectionCase.objects.filter(pk=case.pk).update(created_at=self.stale_time, reopened_at=self.stale_time)
+        cases = [
+            ('test_case_with_old_log_is_closed', case_with_old_log, InfectionCase.STATUS_CLOSED),
+            ('test_case_with_recent_log_stays_open', case_with_recent_log, InfectionCase.STATUS_OPEN),
+            ('test_case_with_recent_note_stays_open', case_with_recent_note, InfectionCase.STATUS_OPEN),
+            ('test_empty_case_closed_when_created_long_ago', empty_case_created_long_ago, InfectionCase.STATUS_CLOSED),
+            ('test_empty_recent_case_stays_open', empty_recent_case, InfectionCase.STATUS_OPEN),
+            ('test_stale_training_case_is_not_closed', stale_training_case, InfectionCase.STATUS_OPEN),
+            ('test_old_log_with_recent_fixlist_stays_open', old_log_with_recent_fixlist, InfectionCase.STATUS_OPEN),
+            ('test_stale_case_reopened_recently_stays_open', stale_case_reopened_recently, InfectionCase.STATUS_OPEN),
+            ('test_stale_case_reopened_long_ago_is_closed', stale_case_reopened_long_ago, InfectionCase.STATUS_CLOSED),
+        ]
+        for name, arrange, expected_status in cases:
+            with self.subTest(name), self._rolled_back():
+                case = arrange()
 
-        _autoclose_stale_cases()
+                _autoclose_stale_cases()
 
-        case.refresh_from_db()
-        self.assertEqual(case.status, InfectionCase.STATUS_CLOSED)
+                case.refresh_from_db()
+                self.assertEqual(case.status, expected_status)
+
+    def test_autoclose_returns_count_of_closed_cases(self):
+        def soft_deleted_case():
+            soft_deleted = self._case(deleted_at=timezone.now())
+            self._backdate_case(soft_deleted, self.stale_time)
+
+        def two_stale_cases():
+            first = InfectionCase.objects.create(owner=self.user, username='u1', auto_assign_new_items=False)
+            second = InfectionCase.objects.create(owner=self.user, username='u2', auto_assign_new_items=False)
+            self._backdate_case(first, self.stale_time)
+            self._backdate_case(second, self.stale_time)
+
+        cases = [
+            ('test_already_closed_and_soft_deleted_cases_are_untouched', soft_deleted_case, 0),
+            ('test_returns_count_of_closed_cases', two_stale_cases, 2),
+        ]
+        for name, arrange, expected_count in cases:
+            with self.subTest(name), self._rolled_back():
+                arrange()
+
+                self.assertEqual(_autoclose_stale_cases(), expected_count)
 
     def test_reopening_stale_case_from_list_survives_reload(self):
         case = InfectionCase.objects.create(owner=self.user, username='target_user', auto_assign_new_items=False)

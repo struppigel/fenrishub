@@ -10,7 +10,7 @@ from unittest import mock
 from django.test import SimpleTestCase, TestCase
 from django.urls import reverse
 
-from .. import centralbox, spor_log
+from .. import centralbox
 from ..correlations.entries import INFO_MATCHES, MATCH_LOADED_BY, MATCH_LOADS, MATCH_NOTES, entry_status
 from ..correlations.forward import CORRELATION_VERSION
 from ..correlations.spor_self import self_links, self_status
@@ -135,9 +135,7 @@ def linked(links, no):
 
 
 class FlagTests(SimpleTestCase):
-    def test_the_flag_is_strong(self):
-        self.assertEqual(spor_log.INJECTION_HOST_FLAG, '!injection-host')
-        self.assertEqual(spor_log.flag_tier(spor_log.INJECTION_HOST_FLAG), 'strong')
+    # The flag's name and tier are in test_spor_v4.FlagTierTests.
 
     def test_an_injected_dllhost_rates_like_a_file(self):
         # dllhost.exe is a command-line host: its lines link as 'host' and never rate, unless one says malware runs in it

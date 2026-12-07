@@ -70,13 +70,7 @@ def no_of(prefix):
     return next(no for no, text in enumerate(LINES, start=1) if text.strip().startswith(prefix))
 
 
-class TierTests(SimpleTestCase):
-    def test_the_new_flags_are_strong(self):
-        for flag in ('!typelib-hijack', '!ps-profile', '!hidden-vm', '!hidden-exclusions', '!app-control-policy'):
-            self.assertEqual(spor_log.flag_tier(flag), 'strong', flag)
-
-    def test_a_task_leftover_is_context(self):
-        self.assertEqual(spor_log.flag_tier('!task-leftover'), 'info')
+# The new flags' tiers are rows of test_spor_v4.FlagTierTests.TIERS.
 
 
 def _spor_set(source, name):

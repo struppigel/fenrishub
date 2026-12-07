@@ -6,6 +6,7 @@ each other."""
 from ..analyzer import analyze_log_text, inspect_line_matches, invalidate_rule_buckets_cache
 from ..fact_service import ConditionSpec, condition_key_for, set_rule_conditions
 from ..models import ClassificationRule, Fact, FactRule, FactTagSource, RuleCondition, RuleTag
+from .fact_rules_shared import FactRulesMixin
 from .log_analyzer_api_shared import LogAnalyzerApiBaseTestCase
 
 B = ClassificationRule.STATUS_MALWARE
@@ -40,27 +41,12 @@ SECTIONS_LOG = "\n".join([
 ])
 
 
-class ConditionalRuleTests(LogAnalyzerApiBaseTestCase):
-    def setUp(self):
-        super().setUp()
-        self.fact = Fact.objects.create(name="Kaspersky installed")
-
-    def _rule(self, source_text, status=B, match_type=ClassificationRule.MATCH_SUBSTRING, **overrides):
-        return ClassificationRule.objects.create(
-            owner=self.user, status=status, match_type=match_type, source_text=source_text, **overrides,
-        )
-
+class ConditionalRuleTests(FactRulesMixin, LogAnalyzerApiBaseTestCase):
     def _conditional(self, source_text, status, conditions, **overrides):
         specs = [ConditionSpec(*condition) for condition in conditions]
         rule = self._rule(source_text, status=status, condition_key=condition_key_for(specs), **overrides)
         set_rule_conditions(rule, specs)
         return rule
-
-    def _fact_rule(self, source_text, fact=None, match_type=FactRule.MATCH_SUBSTRING, **overrides):
-        return FactRule.objects.create(
-            owner=self.user, fact=fact or self.fact, match_type=match_type,
-            source_text=source_text, **overrides,
-        )
 
     def _line(self, payload, needle):
         return next(line for line in payload["lines"] if needle in line["line"])

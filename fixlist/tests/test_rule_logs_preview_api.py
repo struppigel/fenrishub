@@ -27,18 +27,8 @@ class RuleLogsPreviewApiTests(TestCase):
         return make_uploaded_log(upload_id, **{"log_type": "FRST&Addition", **overrides})
 
     # -- Auth & validation --
-
-    def test_requires_login(self):
-        self.client.logout()
-        response = self._post({"source_text": "x", "match_type": "substring"})
-        self.assertEqual(response.status_code, 302)
-
-    def test_rejects_get(self):
-        self.assertEqual(self.client.get(self.url).status_code, 405)
-
-    def test_rejects_empty_source_text(self):
-        response = self._post({"source_text": "", "match_type": "substring"})
-        self.assertEqual(response.status_code, 400)
+    # requires_login / rejects_get / rejects_empty_source_text for this endpoint
+    # are rows of RulePreviewApiTests.test_auth_and_validation (test_rule_preview_api.py).
 
     def test_rejects_invalid_regex(self):
         self._log("log-a", content="anything")

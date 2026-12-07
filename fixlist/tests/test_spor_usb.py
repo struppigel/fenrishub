@@ -222,8 +222,8 @@ class RootProgramFlagTests(SimpleTestCase):
     WORM_LNK = ('E:\\STICK.lnk => attributes archive; created 2026-11-20 14:57:06; modified 2026-11-20 14:57:06;'
                 ' size 1122 bytes <==== !usb-worm-lnk !root-program')
 
-    def test_it_is_a_hint(self):
-        self.assertEqual(spor_log.flag_tier('!root-program'), 'hint')
+    def test_a_strong_flag_outranks_it(self):
+        # flag_tier('!root-program') == 'hint' is a row of test_spor_v4.FlagTierTests.TIERS.
         self.assertEqual(spor_log.worst_tier(['!root-program', '!usb-worm-lnk']), 'strong')
 
     def test_alone_it_rates_i(self):

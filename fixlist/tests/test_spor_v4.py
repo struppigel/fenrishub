@@ -31,9 +31,44 @@ PROCESSES_LINE = no('==================== RUNNING PROCESSES')
 
 
 class FlagTierTests(SimpleTestCase):
+    # Every flag_tier fact in one table. Each comment names the Spor log version (and the test
+    # module) the flags came with.
+    TIERS = [
+        # Spor 0.3.0 (test_spor_v4)
+        ('!lolbin', 'quiet'), ('!renamed-program', 'hint'), ('!sideload', 'strong'), ('!padded', 'strong'),
+        # Spor 0.4.0 Autodetect (test_spor_v4): the known malware flag is its own tier
+        ('!known-malware', 'malware'),
+        # Spor 0.8.1 (test_spor_v081)
+        ('!abused-tld', 'hint'),
+        ('!interpreter-outside', 'strong'), ('!renamed-persisted', 'strong'), ('!defender-detected', 'strong'),
+        ('!in-defender-exclusion', 'strong'), ('!invalid-signature', 'strong'), ('!vulnerable-driver', 'strong'),
+        ('!random-name', 'strong'), ('!hidden-task', 'strong'),
+        ('!remote-access', 'info'), ('!account-change', 'info'), ('!history-deleted', 'info'), ('!disk-image', 'info'),
+        ('!upload', 'info'), ('!new-service', 'info'), ('!task-deleted', 'info'), ('!startup-item', 'info'),
+        # Spor 0.9.0 (test_spor_v090)
+        ('!reset-hook', 'strong'), ('!new-in-windows', 'strong'), ('!local-proxy', 'strong'), ('!root-cert', 'strong'),
+        ('!settings-hidden', 'strong'), ('!unpacked-extension', 'strong'),
+        ('!reset-config', 'info'), ('!proxy', 'info'), ('!dev-mode', 'info'), ('!custom-root', 'info'),
+        ('!settings-changed', 'info'),
+        # Spor 0.10.x (test_spor_usb): a program, script or shortcut in a drive's root is a hint
+        ('!root-program', 'hint'),
+        # Spor 0.12.0 (test_spor_v012): an injected calc / charmap / dllhost
+        (spor_log.INJECTION_HOST_FLAG, 'strong'),
+        # Spor 0.15.0 (test_spor_v015): the new flags are strong, a task leftover is context
+        ('!typelib-hijack', 'strong'), ('!ps-profile', 'strong'), ('!hidden-vm', 'strong'),
+        ('!hidden-exclusions', 'strong'), ('!app-control-policy', 'strong'),
+        ('!task-leftover', 'info'),
+        # Spor 0.19.0 DIRTYBULK log (test_spor_dirtybulk_correlation)
+        ('!disguised-pe', 'strong'),
+    ]
+
     def test_tiers(self):
-        self.assertEqual([spor_log.flag_tier(flag) for flag in ('!lolbin', '!renamed-program', '!sideload', '!padded')],
-                         ['quiet', 'hint', 'strong', 'strong'])
+        for flag, tier in self.TIERS:
+            with self.subTest(flag=flag):
+                self.assertEqual(spor_log.flag_tier(flag), tier)
+
+    def test_the_injection_host_flag_name(self):
+        self.assertEqual(spor_log.INJECTION_HOST_FLAG, '!injection-host')
 
     def test_strong_and_loud_flags(self):
         item = spor_log.split_item(line(f'[NEW] {SIDE_HOST}'))
@@ -204,7 +239,7 @@ def with_autodetect(content=SPOR_V4):
 
 class AutodetectTests(SimpleTestCase):
     def test_the_known_malware_flag_is_its_own_tier(self):
-        self.assertEqual(spor_log.flag_tier('!known-malware'), 'malware')
+        # flag_tier('!known-malware') == 'malware' is a row of FlagTierTests.TIERS
         self.assertEqual(spor_log.worst_tier(['!sideload', '!known-malware', '!lolbin']), 'malware')
         item = spor_log.split_item(AUTODETECT_LINE)
         self.assertEqual((item.item, item.flags), (AUTODETECT_PATH, ['!known-malware']))

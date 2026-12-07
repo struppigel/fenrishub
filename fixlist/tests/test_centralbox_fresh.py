@@ -14,8 +14,8 @@ from django.utils import timezone
 
 from .. import centralbox
 from ..models import CentralboxFreshLookup, HashVerdict, SiteConfig, UploadedLogFileHash
+from .centralbox_shared import CentralboxLogMixin
 from .factories import make_uploaded_log, make_user
-from .test_log_highlighting import MALWAREBYTES
 
 SHA = '033bb9eef12e0e23adb36c9788edaa342704362512a8113d6aaeec3e01bf83ad'
 SERVER_KEY = 'cbt_server'
@@ -33,15 +33,14 @@ def fake_request(answers, calls):
 
 
 @override_settings(CENTRALBOX_API_KEY=SERVER_KEY)
-class FreshLookupTests(TestCase):
+class FreshLookupTests(CentralboxLogMixin, TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        super().setUpTestData()
+        cls.other = make_user('bob')
+
     def setUp(self):
-        cache.clear()
-        centralbox._consecutive_failures = 0
-        self.user = make_user()
-        self.other = make_user('bob')
-        self.client.force_login(self.user)
-        self.upload = make_uploaded_log('mb-log', log_type='Malwarebytes', content=MALWAREBYTES, forum_username='nobody')
-        UploadedLogFileHash.rebuild_for(self.upload)
+        super().setUp()
         self.url = reverse('centralbox_fresh_start_api')
 
     def start(self, sha=SHA, upload_id='mb-log'):
@@ -187,16 +186,8 @@ class FreshLookupTests(TestCase):
 
 
 @override_settings(CENTRALBOX_API_KEY=SERVER_KEY)
-class ManualCheckTests(TestCase):
+class ManualCheckTests(CentralboxLogMixin, TestCase):
     """"check this hash" always asks with the server key."""
-
-    def setUp(self):
-        cache.clear()
-        centralbox._consecutive_failures = 0
-        self.user = make_user()
-        self.client.force_login(self.user)
-        self.upload = make_uploaded_log('mb-log', log_type='Malwarebytes', content=MALWAREBYTES, forum_username='nobody')
-        UploadedLogFileHash.rebuild_for(self.upload)
 
     def test_uses_the_server_key(self):
         answer = {'ok': True, 'analysed': True, 'sha256': SHA, 'verdict': 'clean', 'family': None}

@@ -5,6 +5,7 @@ from django.contrib.auth.models import AnonymousUser, User
 from django.contrib.messages import get_messages
 from django.core.management import call_command
 from django.http import Http404, HttpResponse
+from django.db import transaction
 from django.test import RequestFactory, TestCase
 from django.urls import reverse
 from django.utils import timezone
@@ -384,94 +385,51 @@ class FixlistsTrashViewTests(TestCase):
 
 
 class TrashedFixlistGuestAccessTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.user = _make_user("alice")
+        cls.other = _make_user("bob")
+        cls.fixlist = _make_fixlist(cls.user, deleted_at=timezone.now())
+
     def setUp(self):
-        self.user = _make_user("alice")
         self.factory = RequestFactory()
-        self.fixlist = _make_fixlist(self.user, deleted_at=timezone.now())
 
-    # --- shared view ---
+    def test_shared_view_returns_404_for_non_owner_on_trashed_fixlist(self):
+        # Called directly: the view itself raises Http404 for anyone but the owner.
+        for viewer, user in (("anonymous", AnonymousUser()), ("other logged-in user", self.other)):
+            with self.subTest(viewer=viewer):
+                request = self.factory.get(
+                    reverse("shared_fixlist", args=[self.fixlist.share_token])
+                )
+                request.user = user
 
-    def test_shared_view_returns_404_for_anonymous_on_trashed_fixlist(self):
-        request = self.factory.get(
-            reverse("shared_fixlist", args=[self.fixlist.share_token])
-        )
-        request.user = AnonymousUser()
+                with self.assertRaises(Http404):
+                    shared_fixlist_view(request, token=self.fixlist.share_token)
 
-        with self.assertRaises(Http404):
-            shared_fixlist_view(request, token=self.fixlist.share_token)
+    def test_trashed_fixlist_access_by_viewer(self):
+        # Only the owner still reaches a trashed fixlist through its share token.
+        # (endpoint, client method, viewer, expected status); viewer None = anonymous.
+        rows = [
+            ("shared_fixlist", "get", "owner", 200),
+            ("download_fixlist", "get", None, 404),
+            ("download_fixlist", "get", "other", 404),
+            ("download_fixlist", "get", "owner", 200),
+            ("copy_api", "post", None, 404),
+            ("copy_api", "post", "other", 404),
+            ("copy_api", "post", "owner", 200),
+        ]
+        viewers = {"owner": self.user, "other": self.other}
+        for endpoint, method, viewer, expected_status in rows:
+            with self.subTest(endpoint=endpoint, viewer=viewer or "anonymous"):
+                self.client.logout()
+                if viewer:
+                    self.client.force_login(viewers[viewer])
 
-    def test_shared_view_returns_404_for_other_logged_in_user_on_trashed_fixlist(self):
-        other = _make_user("bob")
-        request = self.factory.get(
-            reverse("shared_fixlist", args=[self.fixlist.share_token])
-        )
-        request.user = other
+                response = getattr(self.client, method)(
+                    reverse(endpoint, args=[self.fixlist.share_token])
+                )
 
-        with self.assertRaises(Http404):
-            shared_fixlist_view(request, token=self.fixlist.share_token)
-
-    def test_shared_view_allows_owner_access_to_trashed_fixlist(self):
-        self.client.login(username="alice", password="password123")
-
-        response = self.client.get(
-            reverse("shared_fixlist", args=[self.fixlist.share_token])
-        )
-
-        self.assertEqual(response.status_code, 200)
-
-    # --- download ---
-
-    def test_download_returns_404_for_anonymous_on_trashed_fixlist(self):
-        response = self.client.get(
-            reverse("download_fixlist", args=[self.fixlist.share_token])
-        )
-        self.assertEqual(response.status_code, 404)
-
-    def test_download_returns_404_for_other_logged_in_user_on_trashed_fixlist(self):
-        _make_user("bob")
-        self.client.login(username="bob", password="password123")
-
-        response = self.client.get(
-            reverse("download_fixlist", args=[self.fixlist.share_token])
-        )
-
-        self.assertEqual(response.status_code, 404)
-
-    def test_download_allows_owner_access_to_trashed_fixlist(self):
-        self.client.login(username="alice", password="password123")
-
-        response = self.client.get(
-            reverse("download_fixlist", args=[self.fixlist.share_token])
-        )
-
-        self.assertEqual(response.status_code, 200)
-
-    # --- copy API ---
-
-    def test_copy_api_returns_404_for_anonymous_on_trashed_fixlist(self):
-        response = self.client.post(
-            reverse("copy_api", args=[self.fixlist.share_token])
-        )
-        self.assertEqual(response.status_code, 404)
-
-    def test_copy_api_returns_404_for_other_logged_in_user_on_trashed_fixlist(self):
-        _make_user("bob")
-        self.client.login(username="bob", password="password123")
-
-        response = self.client.post(
-            reverse("copy_api", args=[self.fixlist.share_token])
-        )
-
-        self.assertEqual(response.status_code, 404)
-
-    def test_copy_api_allows_owner_access_to_trashed_fixlist(self):
-        self.client.login(username="alice", password="password123")
-
-        response = self.client.post(
-            reverse("copy_api", args=[self.fixlist.share_token])
-        )
-
-        self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.status_code, expected_status)
 
     # --- active fixlists unaffected ---
 
@@ -505,94 +463,58 @@ class FixlistPurgeOldTrashTests(TestCase):
             {"action": "delete"},
         )
 
-    def test_trashing_fixlist_purges_old_fixlist_trash(self):
-        old = _make_fixlist(self.user, username="Old", deleted_at=self._old_deleted_at())
+    def _fixlist_created_days_ago(self, days, username):
+        fixlist = _make_fixlist(self.user, username=username)
+        Fixlist.objects.filter(pk=fixlist.pk).update(created_at=timezone.now() - timedelta(days=days))
+        return fixlist
 
-        self._trash_active()
-
-        self.assertFalse(Fixlist.objects.filter(pk=old.pk).exists())
-
-    def test_trashing_fixlist_keeps_recent_fixlist_trash(self):
-        recent = _make_fixlist(
-            self.user, username="Recent", deleted_at=self._recent_deleted_at()
-        )
-
-        self._trash_active()
-
-        self.assertTrue(Fixlist.objects.filter(pk=recent.pk).exists())
-
-    def test_trashing_fixlist_does_not_delete_active_fixlists(self):
-        other_active = _make_fixlist(self.user, username="Other Active")
-
-        self._trash_active()
-
-        self.assertTrue(Fixlist.objects.filter(pk=other_active.pk).exists())
-
-    def test_trashing_fixlist_also_purges_old_upload_trash(self):
-        old_upload = UploadedLog.objects.create(
-            upload_id="old-trash",
+    def _upload(self, upload_id, deleted_at=None, created_days_ago=None):
+        upload = UploadedLog.objects.create(
+            upload_id=upload_id,
             forum_username="test_user",
             original_filename="x.txt",
             content="payload",
-            deleted_at=self._old_deleted_at(),
+            deleted_at=deleted_at,
         )
+        if created_days_ago is not None:
+            UploadedLog.objects.filter(pk=upload.pk).update(
+                created_at=timezone.now() - timedelta(days=created_days_ago),
+            )
+        return upload
 
-        self._trash_active()
+    def test_purge_old_trash(self):
+        """What triggers the purge x what the record is -> does it still exist afterwards?"""
+        trash_action = self._trash_active
+        purge_command = lambda: call_command("purge_old_trash", verbosity=0)  # noqa: E731
+        # (old test name, trigger, record to check, still exists?)
+        rows = [
+            ("trashing_fixlist_purges_old_fixlist_trash", trash_action,
+             lambda: _make_fixlist(self.user, username="Old", deleted_at=self._old_deleted_at()), False),
+            ("trashing_fixlist_keeps_recent_fixlist_trash", trash_action,
+             lambda: _make_fixlist(self.user, username="Recent", deleted_at=self._recent_deleted_at()), True),
+            ("trashing_fixlist_does_not_delete_active_fixlists", trash_action,
+             lambda: _make_fixlist(self.user, username="Other Active"), True),
+            ("trashing_fixlist_also_purges_old_upload_trash", trash_action,
+             lambda: self._upload("old-trash", deleted_at=self._old_deleted_at()), False),
+            ("purge_command_deletes_old_fixlists", purge_command,
+             lambda: _make_fixlist(self.user, username="Old", deleted_at=self._old_deleted_at()), False),
+            ("purge_command_keeps_recent_fixlists", purge_command,
+             lambda: _make_fixlist(self.user, username="Recent", deleted_at=self._recent_deleted_at()), True),
+            ("purge_command_keeps_active_fixlists", purge_command, lambda: self.active, True),
+            ("purge_command_hard_deletes_fixlists_older_than_30_days", purge_command,
+             lambda: self._fixlist_created_days_ago(31, "Ancient"), False),
+            ("purge_command_keeps_fixlists_under_30_days", purge_command,
+             lambda: self._fixlist_created_days_ago(15, "Recent"), True),
+            ("purge_command_hard_deletes_uploads_older_than_30_days", purge_command,
+             lambda: self._upload("ancient-upload", created_days_ago=31), False),
+        ]
+        for name, trigger, make_record, still_exists in rows:
+            # Each row runs in a savepoint that is rolled back, so the trash action or
+            # purge of one row never changes what the next row starts from.
+            with self.subTest(name), transaction.atomic():
+                record = make_record()
 
-        self.assertFalse(UploadedLog.objects.filter(pk=old_upload.pk).exists())
+                trigger()
 
-    def test_purge_command_deletes_old_fixlists(self):
-        old = _make_fixlist(self.user, username="Old", deleted_at=self._old_deleted_at())
-
-        call_command("purge_old_trash", verbosity=0)
-
-        self.assertFalse(Fixlist.objects.filter(pk=old.pk).exists())
-
-    def test_purge_command_keeps_recent_fixlists(self):
-        recent = _make_fixlist(
-            self.user, username="Recent", deleted_at=self._recent_deleted_at()
-        )
-
-        call_command("purge_old_trash", verbosity=0)
-
-        self.assertTrue(Fixlist.objects.filter(pk=recent.pk).exists())
-
-    def test_purge_command_keeps_active_fixlists(self):
-        call_command("purge_old_trash", verbosity=0)
-
-        self.assertTrue(Fixlist.objects.filter(pk=self.active.pk).exists())
-
-    def test_purge_command_hard_deletes_fixlists_older_than_30_days(self):
-        old = _make_fixlist(self.user, username="Ancient")
-        Fixlist.objects.filter(pk=old.pk).update(
-            created_at=timezone.now() - timedelta(days=31),
-        )
-
-        call_command("purge_old_trash", verbosity=0)
-
-        self.assertFalse(Fixlist.objects.filter(pk=old.pk).exists())
-
-    def test_purge_command_keeps_fixlists_under_30_days(self):
-        recent = _make_fixlist(self.user, username="Recent")
-        Fixlist.objects.filter(pk=recent.pk).update(
-            created_at=timezone.now() - timedelta(days=15),
-        )
-
-        call_command("purge_old_trash", verbosity=0)
-
-        self.assertTrue(Fixlist.objects.filter(pk=recent.pk).exists())
-
-    def test_purge_command_hard_deletes_uploads_older_than_30_days(self):
-        old_upload = UploadedLog.objects.create(
-            upload_id="ancient-upload",
-            forum_username="test_user",
-            original_filename="x.txt",
-            content="payload",
-        )
-        UploadedLog.objects.filter(pk=old_upload.pk).update(
-            created_at=timezone.now() - timedelta(days=31),
-        )
-
-        call_command("purge_old_trash", verbosity=0)
-
-        self.assertFalse(UploadedLog.objects.filter(pk=old_upload.pk).exists())
+                self.assertEqual(type(record).objects.filter(pk=record.pk).exists(), still_exists)
+                transaction.set_rollback(True)

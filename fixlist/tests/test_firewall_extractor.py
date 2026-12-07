@@ -1,4 +1,4 @@
-from django.test import TestCase
+from django.test import SimpleTestCase, TestCase
 
 from ..analyzer import inspect_line_matches, invalidate_rule_buckets_cache
 from ..frst_extractors import extract_firewall_rule, get_frst_entry, normalize_path, path_search_start
@@ -31,95 +31,138 @@ QUERY_USER_LINE = (
 )
 
 
-class ExtractFirewallRuleTests(TestCase):
+class ExtractFirewallRuleTests(SimpleTestCase):
     """Tests for the firewall rule FRST entry extractor."""
 
-    # -- GUID-only format --
-
-    def test_guid_allow_with_company(self):
-        line = (
+    # (old test name, line, expected field values, text the filepath must contain or None)
+    PARSE_CASES = [
+        # -- GUID-only format --
+        (
+            'guid_allow_with_company',
             r"FirewallRules: [{854C03D7-A445-4A50-AA06-CA6E5F44A529}] => (Allow) "
             r"C:\Program Files\WindowsApps\MicrosoftTeams_24215.1105.3082.1600_x64__8wekyb3d8bbwe\msteams.exe "
-            r"(Microsoft Corporation -> Microsoft Corporation)"
-        )
-        entry = extract_firewall_rule(line)
-        self.assertIsNotNone(entry)
-        self.assertEqual(entry.entry_type, "firewall")
-        # Firewall rule GUIDs are per-system random — intentionally not captured.
-        self.assertEqual(entry.clsid, "")
-        self.assertEqual(entry.name, "Allow")
-        self.assertEqual(entry.filename, "msteams.exe")
-        self.assertEqual(entry.company, "Microsoft Corporation")
-        self.assertIn("msteams.exe", entry.filepath)
-
-    def test_guid_no_file_returns_none(self):
-        line = (
-            r"FirewallRules: [{7CE56DB8-8DEC-4536-AD1E-CAF9CC8A3AE6}] => (Allow) "
-            r"C:\Program Files (x86)\Brother\DriverTemp\Package\BSQ16A-2025-06-26-11-42-25-578\start.exe => No File"
-        )
-        self.assertIsNone(extract_firewall_rule(line))
-
-    def test_guid_block_no_file_returns_none(self):
-        line = (
-            r"FirewallRules: [{D060F973-9882-47FF-B2D3-BBC30BDEBEFD}] => (Allow) "
-            r"C:\Windows\System32\DriverStore\FileRepository\asussci2.inf_amd64_4fc38a913e0f2ea5"
-            r"\ASUSLinkRemote\AsusLinkRemoteAgent.exe => No File"
-        )
-        self.assertIsNone(extract_firewall_rule(line))
-
-    # -- TCP/UDP Query User format --
-
-    def test_tcp_query_user_block_with_company(self):
-        line = (
+            r"(Microsoft Corporation -> Microsoft Corporation)",
+            {
+                "entry_type": "firewall",
+                # Firewall rule GUIDs are per-system random — intentionally not captured.
+                "clsid": "",
+                "name": "Allow",
+                "filename": "msteams.exe",
+                "company": "Microsoft Corporation",
+            },
+            "msteams.exe",
+        ),
+        # -- TCP/UDP Query User format --
+        (
+            'tcp_query_user_block_with_company',
             r"FirewallRules: [TCP Query User{97B5CCE5-DCDD-48AB-B8B4-BBA31F8BB830}"
             r"C:\users\rbpon\appdata\local\thinkorswim\jxbrowser\v29\bin\chromium.exe] => (Block) "
             r"C:\users\rbpon\appdata\local\thinkorswim\jxbrowser\v29\bin\chromium.exe "
-            r"(TeamDev Management OU -> The Chromium Authors)"
-        )
-        entry = extract_firewall_rule(line)
-        self.assertIsNotNone(entry)
-        self.assertEqual(entry.entry_type, "firewall")
-        self.assertEqual(entry.clsid, "")
-        self.assertEqual(entry.name, "Block")
-        self.assertEqual(entry.filename, "chromium.exe")
-        self.assertEqual(entry.company, "The Chromium Authors")
-
-    def test_udp_query_user_allow_with_company(self):
-        line = (
+            r"(TeamDev Management OU -> The Chromium Authors)",
+            {
+                "entry_type": "firewall",
+                "clsid": "",
+                "name": "Block",
+                "filename": "chromium.exe",
+                "company": "The Chromium Authors",
+            },
+            None,
+        ),
+        (
+            'udp_query_user_allow_with_company',
             r"FirewallRules: [UDP Query User{5B92B9E4-D93D-423F-83D1-BDFE276EC4B6}"
             r"C:\users\rbpon\appdata\local\programs\trezor suite\trezor suite.exe] => (Allow) "
             r"C:\users\rbpon\appdata\local\programs\trezor suite\trezor suite.exe "
-            r"(Trezor Company s.r.o. -> SatoshiLabs)"
-        )
-        entry = extract_firewall_rule(line)
-        self.assertIsNotNone(entry)
-        self.assertEqual(entry.entry_type, "firewall")
-        self.assertEqual(entry.clsid, "")
-        self.assertEqual(entry.name, "Allow")
-        self.assertEqual(entry.company, "SatoshiLabs")
-        self.assertEqual(entry.filename, "trezor suite.exe")
-
-    def test_udp_query_user_block_without_company(self):
-        """Query User line without company or No File should still parse."""
-        line = (
+            r"(Trezor Company s.r.o. -> SatoshiLabs)",
+            {
+                "entry_type": "firewall",
+                "clsid": "",
+                "name": "Allow",
+                "company": "SatoshiLabs",
+                "filename": "trezor suite.exe",
+            },
+            None,
+        ),
+        (
+            # Query User line without company or No File should still parse.
+            'udp_query_user_block_without_company',
             r"FirewallRules: [UDP Query User{E5B05654-6E4F-4B66-8974-20DE9BF68DDE}"
             r"C:\users\rbpon\appdata\local\thinkorswim\jxbrowser\v28\bin\chromium.exe] => (Block) "
-            r"C:\users\rbpon\appdata\local\thinkorswim\jxbrowser\v28\bin\chromium.exe"
-        )
-        entry = extract_firewall_rule(line)
-        self.assertIsNotNone(entry)
-        self.assertEqual(entry.clsid, "")
-        self.assertEqual(entry.name, "Block")
-        self.assertEqual(entry.filename, "chromium.exe")
-        self.assertEqual(entry.company, "")
+            r"C:\users\rbpon\appdata\local\thinkorswim\jxbrowser\v28\bin\chromium.exe",
+            {
+                "clsid": "",
+                "name": "Block",
+                "filename": "chromium.exe",
+                "company": "",
+            },
+            None,
+        ),
+        # -- Paths containing parentheses (e.g. Program Files (x86)) --
+        (
+            # A path with parentheses must parse; the trailing company suffix is
+            # still peeled off at the end.
+            'parenthesized_path_with_company',
+            r"FirewallRules: [{AAAA0000-0000-0000-0000-000000000001}] => (Block) "
+            r"C:\Program Files (x86)\Foo\evil.exe (Acme Inc -> Acme Signer)",
+            {
+                "entry_type": "firewall",
+                "name": "Block",
+                "company": "Acme Signer",
+                "filename": "evil.exe",
+            },
+            r"Program Files (x86)",
+        ),
+        (
+            'parenthesized_path_without_company',
+            r"FirewallRules: [{AAAA0000-0000-0000-0000-000000000002}] => (Allow) "
+            r"C:\Program Files (x86)\Foo Bar\app.exe",
+            {
+                "name": "Allow",
+                "company": "",
+                "filename": "app.exe",
+            },
+            r"Program Files (x86)",
+        ),
+    ]
 
-    def test_tcp_query_user_no_file_returns_none(self):
-        line = (
+    def test_parses_fields(self):
+        for name, line, expected, filepath_contains in self.PARSE_CASES:
+            with self.subTest(name):
+                entry = extract_firewall_rule(line)
+                self.assertIsNotNone(entry)
+                for field, value in expected.items():
+                    self.assertEqual(getattr(entry, field), value, field)
+                if filepath_contains is not None:
+                    self.assertIn(filepath_contains, entry.filepath)
+
+    # (old test name, line)
+    NONE_CASES = [
+        (
+            'guid_no_file_returns_none',
+            r"FirewallRules: [{7CE56DB8-8DEC-4536-AD1E-CAF9CC8A3AE6}] => (Allow) "
+            r"C:\Program Files (x86)\Brother\DriverTemp\Package\BSQ16A-2025-06-26-11-42-25-578\start.exe => No File",
+        ),
+        (
+            'guid_block_no_file_returns_none',
+            r"FirewallRules: [{D060F973-9882-47FF-B2D3-BBC30BDEBEFD}] => (Allow) "
+            r"C:\Windows\System32\DriverStore\FileRepository\asussci2.inf_amd64_4fc38a913e0f2ea5"
+            r"\ASUSLinkRemote\AsusLinkRemoteAgent.exe => No File",
+        ),
+        (
+            'tcp_query_user_no_file_returns_none',
             r"FirewallRules: [TCP Query User{BA93DFFC-6E67-47B9-AA60-99563FE6FF0B}"
             r"C:\users\rbpon\appdata\local\thinkorswim\jxbrowser\v28\bin\chromium.exe] => (Block) "
-            r"C:\users\rbpon\appdata\local\thinkorswim\jxbrowser\v28\bin\chromium.exe => No File"
-        )
-        self.assertIsNone(extract_firewall_rule(line))
+            r"C:\users\rbpon\appdata\local\thinkorswim\jxbrowser\v28\bin\chromium.exe => No File",
+        ),
+        # -- Non-firewall lines --
+        ('non_firewall_line_returns_none', r"HKLM\...\Run: [TestApp] => C:\test.exe"),
+        ('empty_line_returns_none', ""),
+    ]
+
+    def test_returns_none(self):
+        for name, line in self.NONE_CASES:
+            with self.subTest(name):
+                self.assertIsNone(extract_firewall_rule(line))
 
     # -- Allow vs Block distinction --
 
@@ -141,43 +184,6 @@ class ExtractFirewallRuleTests(TestCase):
         self.assertEqual(block_entry.name, "Block")
         self.assertEqual(allow_entry.clsid, block_entry.clsid)
         self.assertNotEqual(allow_entry, block_entry)
-
-    # -- Paths containing parentheses (e.g. Program Files (x86)) --
-
-    def test_parenthesized_path_with_company(self):
-        """A path with parentheses must parse; the trailing company suffix is
-        still peeled off at the end."""
-        line = (
-            r"FirewallRules: [{AAAA0000-0000-0000-0000-000000000001}] => (Block) "
-            r"C:\Program Files (x86)\Foo\evil.exe (Acme Inc -> Acme Signer)"
-        )
-        entry = extract_firewall_rule(line)
-        self.assertIsNotNone(entry)
-        self.assertEqual(entry.entry_type, "firewall")
-        self.assertEqual(entry.name, "Block")
-        self.assertEqual(entry.company, "Acme Signer")
-        self.assertEqual(entry.filename, "evil.exe")
-        self.assertIn(r"Program Files (x86)", entry.filepath)
-
-    def test_parenthesized_path_without_company(self):
-        line = (
-            r"FirewallRules: [{AAAA0000-0000-0000-0000-000000000002}] => (Allow) "
-            r"C:\Program Files (x86)\Foo Bar\app.exe"
-        )
-        entry = extract_firewall_rule(line)
-        self.assertIsNotNone(entry)
-        self.assertEqual(entry.name, "Allow")
-        self.assertEqual(entry.company, "")
-        self.assertEqual(entry.filename, "app.exe")
-        self.assertIn(r"Program Files (x86)", entry.filepath)
-
-    # -- Non-firewall lines --
-
-    def test_non_firewall_line_returns_none(self):
-        self.assertIsNone(extract_firewall_rule(r"HKLM\...\Run: [TestApp] => C:\test.exe"))
-
-    def test_empty_line_returns_none(self):
-        self.assertIsNone(extract_firewall_rule(""))
 
     # -- Path normalization --
 
@@ -256,65 +262,107 @@ class ExtractFirewallRuleTests(TestCase):
         self.assertEqual(legacy_rule_entry, freshly_parsed)
 
 
-class FirewallTargetSuffixTests(TestCase):
+class FirewallTargetSuffixTests(SimpleTestCase):
     """What follows the target ends the path and fills the company -- it must
     never be left in the path or the arguments."""
 
-    def test_signed_target(self):
-        entry = extract_firewall_rule(SIGNED_LINE)
-        self.assertEqual(entry.filepath, r"C:\Program Files (x86)\Steam\bin\cef\cef.win64\steamwebhelper.exe")
-        self.assertEqual(entry.company, "Valve Corporation")
-        self.assertEqual(entry.arguments, "")
-        self.assertFalse(entry.file_not_signed)
+    # (old test name, line, expected field values)
+    CASES = [
+        (
+            'signed_target',
+            SIGNED_LINE,
+            {
+                "filepath": r"C:\Program Files (x86)\Steam\bin\cef\cef.win64\steamwebhelper.exe",
+                "company": "Valve Corporation",
+                "arguments": "",
+                "file_not_signed": False,
+            },
+        ),
+        (
+            'signed_target_without_company',
+            SIGNED_NO_COMPANY_LINE,
+            {
+                "filepath": r"C:\Program Files\Cloudflare\Cloudflare WARP\warp-svc.exe",
+                "company": "",
+                "arguments": "",
+            },
+        ),
+        (
+            'unsigned_target_keeps_its_company',
+            UNSIGNED_LINE,
+            {
+                "filepath": r"C:\SteamLibrary\steamapps\common\Dead as Disco\Pagoda.exe",
+                "company": "Epic Games, Inc.",
+                "arguments": "",
+                "file_not_signed": True,
+            },
+        ),
+        (
+            'unsigned_target_without_company',
+            UNSIGNED_NO_COMPANY_LINE,
+            {
+                "filepath": r"C:\SteamLibrary\steamapps\common\Library Of Ruina\LibraryOfRuina.exe",
+                "company": "",
+                "arguments": "",
+                "file_not_signed": True,
+            },
+        ),
+        (
+            # Without a program extension to split at, only the suffix ends the path.
+            'unsigned_target_that_is_not_a_program',
+            UNSIGNED_LINE.replace("Pagoda.exe", "Pagoda.pak"),
+            {
+                "filepath": r"C:\SteamLibrary\steamapps\common\Dead as Disco\Pagoda.pak",
+                "company": "Epic Games, Inc.",
+            },
+        ),
+        (
+            'attention_marker_after_the_suffix',
+            SIGNED_NO_COMPANY_LINE + " <==== ATTENTION",
+            {
+                "filepath": r"C:\Program Files\Cloudflare\Cloudflare WARP\warp-svc.exe",
+                "company": "",
+                "arguments": "",
+            },
+        ),
+        (
+            'query_user_target',
+            QUERY_USER_LINE,
+            {
+                "filepath": r"C:\program files\gigabyte\control center\gcc.exe",
+                "company": "",
+                "arguments": "",
+            },
+        ),
+    ]
 
-    def test_signed_target_without_company(self):
-        entry = extract_firewall_rule(SIGNED_NO_COMPANY_LINE)
-        self.assertEqual(entry.filepath, r"C:\Program Files\Cloudflare\Cloudflare WARP\warp-svc.exe")
-        self.assertEqual(entry.company, "")
-        self.assertEqual(entry.arguments, "")
-
-    def test_unsigned_target_keeps_its_company(self):
-        entry = extract_firewall_rule(UNSIGNED_LINE)
-        self.assertEqual(entry.filepath, r"C:\SteamLibrary\steamapps\common\Dead as Disco\Pagoda.exe")
-        self.assertEqual(entry.company, "Epic Games, Inc.")
-        self.assertEqual(entry.arguments, "")
-        self.assertTrue(entry.file_not_signed)
-
-    def test_unsigned_target_without_company(self):
-        entry = extract_firewall_rule(UNSIGNED_NO_COMPANY_LINE)
-        self.assertEqual(entry.filepath, r"C:\SteamLibrary\steamapps\common\Library Of Ruina\LibraryOfRuina.exe")
-        self.assertEqual(entry.company, "")
-        self.assertEqual(entry.arguments, "")
-        self.assertTrue(entry.file_not_signed)
-
-    def test_unsigned_target_that_is_not_a_program(self):
-        # Without a program extension to split at, only the suffix ends the path.
-        entry = extract_firewall_rule(UNSIGNED_LINE.replace("Pagoda.exe", "Pagoda.pak"))
-        self.assertEqual(entry.filepath, r"C:\SteamLibrary\steamapps\common\Dead as Disco\Pagoda.pak")
-        self.assertEqual(entry.company, "Epic Games, Inc.")
-
-    def test_attention_marker_after_the_suffix(self):
-        entry = extract_firewall_rule(SIGNED_NO_COMPANY_LINE + " <==== ATTENTION")
-        self.assertEqual(entry.filepath, r"C:\Program Files\Cloudflare\Cloudflare WARP\warp-svc.exe")
-        self.assertEqual(entry.company, "")
-        self.assertEqual(entry.arguments, "")
-
-    def test_query_user_target(self):
-        entry = extract_firewall_rule(QUERY_USER_LINE)
-        self.assertEqual(entry.filepath, r"C:\program files\gigabyte\control center\gcc.exe")
-        self.assertEqual(entry.company, "")
-        self.assertEqual(entry.arguments, "")
+    def test_target_suffix(self):
+        for name, line, expected in self.CASES:
+            with self.subTest(name):
+                entry = extract_firewall_rule(line)
+                for field, value in expected.items():
+                    if field == "file_not_signed":
+                        # assertTrue/assertFalse, as the bool flag was checked before.
+                        (self.assertTrue if value else self.assertFalse)(entry.file_not_signed)
+                    else:
+                        self.assertEqual(getattr(entry, field), value, field)
 
 
-class PathSearchStartTests(TestCase):
+class PathSearchStartTests(SimpleTestCase):
 
-    def test_query_user_rule_is_searched_from_its_target(self):
-        # The rule's name repeats the path; only the copy after the action counts.
-        target = QUERY_USER_LINE.index("(Allow) ") + len("(Allow) ")
-        self.assertEqual(path_search_start(QUERY_USER_LINE), target)
-
-    def test_other_lines_are_searched_from_the_start(self):
-        self.assertEqual(path_search_start(r"HKLM\...\Run: [TestApp] => C:\test.exe"), 0)
+    def test_search_start(self):
+        cases = [
+            # The rule's name repeats the path; only the copy after the action counts.
+            (
+                'query_user_rule_is_searched_from_its_target',
+                QUERY_USER_LINE,
+                QUERY_USER_LINE.index("(Allow) ") + len("(Allow) "),
+            ),
+            ('other_lines_are_searched_from_the_start', r"HKLM\...\Run: [TestApp] => C:\test.exe", 0),
+        ]
+        for name, line, expected in cases:
+            with self.subTest(name):
+                self.assertEqual(path_search_start(line), expected)
 
 
 class FirewallFilepathMatchingTests(TestCase):
@@ -333,28 +381,28 @@ class FirewallFilepathMatchingTests(TestCase):
         )
         invalidate_rule_buckets_cache()
 
-    def test_allow_firewall_with_parenthesized_path_matches_filepath_rule(self):
-        line = (
-            r"FirewallRules: [{AAAA0000-0000-0000-0000-000000000003}] => (Allow) "
-            + self.PATH
-            + r" (Acme Inc -> Acme Signer)"
-        )
-        self.assertEqual(
-            inspect_line_matches(line)["dominant_status"],
-            ClassificationRule.STATUS_MALWARE,
-        )
-
-    def test_block_firewall_with_parenthesized_path_also_matches(self):
-        # Behavior is unchanged by this fix: Block entries keep matching too.
-        line = (
-            r"FirewallRules: [{AAAA0000-0000-0000-0000-000000000004}] => (Block) "
-            + self.PATH
-            + r" (Acme Inc -> Acme Signer)"
-        )
-        self.assertEqual(
-            inspect_line_matches(line)["dominant_status"],
-            ClassificationRule.STATUS_MALWARE,
-        )
+    def test_firewall_with_parenthesized_path_matches_filepath_rule(self):
+        cases = [
+            (
+                'allow_firewall_with_parenthesized_path_matches_filepath_rule',
+                r"FirewallRules: [{AAAA0000-0000-0000-0000-000000000003}] => (Allow) "
+                + self.PATH
+                + r" (Acme Inc -> Acme Signer)",
+            ),
+            (
+                # Behavior is unchanged by this fix: Block entries keep matching too.
+                'block_firewall_with_parenthesized_path_also_matches',
+                r"FirewallRules: [{AAAA0000-0000-0000-0000-000000000004}] => (Block) "
+                + self.PATH
+                + r" (Acme Inc -> Acme Signer)",
+            ),
+        ]
+        for name, line in cases:
+            with self.subTest(name):
+                self.assertEqual(
+                    inspect_line_matches(line)["dominant_status"],
+                    ClassificationRule.STATUS_MALWARE,
+                )
 
 
 class FirewallUnsignedFilepathMatchingTests(TestCase):

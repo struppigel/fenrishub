@@ -10,7 +10,7 @@ from .factories import make_rule, make_user
 class RulePreviewApiTests(TestCase):
     def setUp(self):
         self.user = make_user()
-        self.client.login(username="alice", password="password123")
+        self.client.force_login(self.user)
         self.url = reverse("test_rule_api")
 
     def _post(self, payload):
@@ -22,35 +22,40 @@ class RulePreviewApiTests(TestCase):
 
     # -- Auth & validation --
 
-    def test_requires_login(self):
-        self.client.logout()
-        response = self._post({"source_text": "x", "match_type": "exact", "lines": ["x"]})
-        self.assertEqual(response.status_code, 302)
-
-    def test_rejects_get(self):
-        response = self.client.get(self.url)
-        self.assertEqual(response.status_code, 405)
-
-    def test_rejects_empty_source_text(self):
-        response = self._post({"source_text": "", "match_type": "exact", "lines": ["x"]})
-        self.assertEqual(response.status_code, 400)
-        self.assertIn("error", response.json())
-
-    def test_rejects_too_many_lines(self):
-        response = self._post({
-            "source_text": "test",
-            "match_type": "exact",
-            "lines": ["x"] * 501,
-        })
-        self.assertEqual(response.status_code, 400)
-
-    def test_rejects_unsupported_match_type(self):
-        response = self._post({
-            "source_text": "test",
-            "match_type": "invalid",
-            "lines": ["test"],
-        })
-        self.assertEqual(response.status_code, 400)
+    def test_auth_and_validation(self):
+        # Covers both rule preview endpoints: the line preview (test_rule_api)
+        # and the uploaded logs preview (test_rule_logs_api).
+        # (old test name, url name, method, payload, logged in, status, response has "error")
+        cases = [
+            ("test_requires_login", "test_rule_api", "post",
+             {"source_text": "x", "match_type": "exact", "lines": ["x"]}, False, 302, False),
+            ("logs: test_requires_login", "test_rule_logs_api", "post",
+             {"source_text": "x", "match_type": "substring"}, False, 302, False),
+            ("test_rejects_get", "test_rule_api", "get", None, True, 405, False),
+            ("logs: test_rejects_get", "test_rule_logs_api", "get", None, True, 405, False),
+            ("test_rejects_empty_source_text", "test_rule_api", "post",
+             {"source_text": "", "match_type": "exact", "lines": ["x"]}, True, 400, True),
+            ("logs: test_rejects_empty_source_text", "test_rule_logs_api", "post",
+             {"source_text": "", "match_type": "substring"}, True, 400, False),
+            ("test_rejects_too_many_lines", "test_rule_api", "post",
+             {"source_text": "test", "match_type": "exact", "lines": ["x"] * 501}, True, 400, False),
+            ("test_rejects_unsupported_match_type", "test_rule_api", "post",
+             {"source_text": "test", "match_type": "invalid", "lines": ["test"]}, True, 400, False),
+        ]
+        for name, url_name, method, payload, logged_in, status, has_error in cases:
+            with self.subTest(name):
+                if logged_in:
+                    self.client.force_login(self.user)
+                else:
+                    self.client.logout()
+                url = reverse(url_name)
+                if method == "get":
+                    response = self.client.get(url)
+                else:
+                    response = self.client.post(url, json.dumps(payload), content_type="application/json")
+                self.assertEqual(response.status_code, status)
+                if has_error:
+                    self.assertIn("error", response.json())
 
     # -- Exact matching --
 
@@ -298,276 +303,123 @@ class RulePreviewApiTests(TestCase):
         self.assertTrue(len(result["existing_matches"]) > 0)
         self.assertEqual(result["existing_matches"][0]["status"], "C")
 
-    def test_combined_status_uses_precedence(self):
-        """When new rule matches and existing rule matches, combined status uses precedence."""
-        make_rule(
-            "shared-text",
-            owner=self.user,
-            status=ClassificationRule.STATUS_CLEAN,
-            match_type=ClassificationRule.MATCH_SUBSTRING,
-        )
-        response = self._post({
-            "source_text": "shared-text",
-            "match_type": "substring",
-            "status": "B",
-            "lines": ["this has shared-text here"],
-        })
-        data = response.json()
-        result = data["results"][0]
-        self.assertTrue(result["matched"])
-        self.assertEqual(result["combined_status"], "B")
+    # -- Combined status, new rule shadowed and outranked flags --
 
-    def test_combined_status_without_new_rule_match(self):
-        """When new rule doesn't match but existing does, combined status is from existing."""
-        make_rule(
-            "known-good",
-            owner=self.user,
-            status=ClassificationRule.STATUS_CLEAN,
-            match_type=ClassificationRule.MATCH_SUBSTRING,
-        )
-        response = self._post({
-            "source_text": "no-match",
-            "match_type": "substring",
-            "status": "B",
-            "lines": ["this has known-good inside"],
-        })
-        data = response.json()
-        result = data["results"][0]
-        self.assertFalse(result["matched"])
-        self.assertEqual(result["combined_status"], "C")
+    def test_combined_status_and_shadowed_outranked_flags(self):
+        # Each row: an existing rule (or None), the previewed rule and its one
+        # line, and the fields expected on that line's result. True/False/None
+        # expectations use assertTrue/assertFalse/assertIsNone.
+        S = ClassificationRule
+        cases = [
+            # When new rule matches and existing rule matches, combined status uses precedence.
+            dict(name="test_combined_status_uses_precedence",
+                 rule=("shared-text", S.STATUS_CLEAN, S.MATCH_SUBSTRING),
+                 post=("shared-text", "substring", "B", "this has shared-text here"),
+                 expect={"matched": True, "combined_status": "B"}),
+            # When new rule doesn't match but existing does, combined status is from existing.
+            dict(name="test_combined_status_without_new_rule_match",
+                 rule=("known-good", S.STATUS_CLEAN, S.MATCH_SUBSTRING),
+                 post=("no-match", "substring", "B", "this has known-good inside"),
+                 expect={"matched": False, "combined_status": "C"}),
+            # A new substring rule shadows an existing regex rule (substring > regex):
+            # new_rule_shadowed is False when new substring rule shadows existing regex.
+            dict(name="test_combined_status_respects_matcher_precedence / "
+                      "test_new_rule_not_shadowed_when_higher_tier",
+                 rule=(r"evil\d+", S.STATUS_MALWARE, S.MATCH_REGEX),
+                 post=("evil", "substring", "C", "evil123 here"),
+                 expect={"matched": True, "combined_status": "C",
+                         "new_rule_shadowed": False, "new_rule_shadowed_by": None}),
+            # A new regex rule is shadowed by an existing substring rule:
+            # new_rule_shadowed is True when new regex rule is shadowed by existing substring.
+            # new regex rule (priority 3) shadowed by existing substring rule (priority 7)
+            dict(name="test_combined_status_new_rule_shadowed_by_higher_matcher / "
+                      "test_new_rule_shadowed_flag_set_when_lower_tier",
+                 rule=("known", S.STATUS_CLEAN, S.MATCH_SUBSTRING),
+                 post=(r"known.*line", "regex", "B", "known-good line"),
+                 expect={"matched": True, "combined_status": "C",
+                         "new_rule_shadowed": True, "new_rule_shadowed_by": "priority 7",
+                         "new_rule_priority": 3, "existing_priority": 7}),
+            # new_rule_shadowed is False when both rules are same matcher tier.
+            dict(name="test_new_rule_not_shadowed_when_same_tier",
+                 rule=("shared", S.STATUS_CLEAN, S.MATCH_SUBSTRING),
+                 post=("shared", "substring", "B", "shared text here"),
+                 expect={"matched": True, "new_rule_shadowed": False}),
+            # new_rule_shadowed is False when no existing rules match.
+            dict(name="test_new_rule_not_shadowed_when_no_existing_matches",
+                 rule=None,
+                 post=("unique-pattern", "substring", "B", "this has unique-pattern inside"),
+                 expect={"matched": True, "new_rule_shadowed": False}),
+            # new_rule_shadowed when new substring is shadowed by existing exact.
+            # new substring rule (priority 7) shadowed by existing exact rule (priority 19)
+            dict(name="test_new_rule_shadowed_by_exact_over_substring",
+                 rule=("EXACT-MATCH-LINE", S.STATUS_CLEAN, S.MATCH_EXACT),
+                 post=("EXACT", "substring", "B", "EXACT-MATCH-LINE"),
+                 expect={"matched": True, "new_rule_shadowed": True,
+                         "new_rule_shadowed_by": "priority 19",
+                         "new_rule_priority": 7, "existing_priority": 19}),
+            # new_rule_shadowed and new_rule_outranked fields are present even when
+            # new rule doesn't match.
+            dict(name="test_shadowed_fields_present_when_not_matched / "
+                      "test_outranked_fields_present_when_not_matched",
+                 rule=None,
+                 post=("no-match", "substring", "B", "something else"),
+                 expect={"matched": False,
+                         "new_rule_shadowed": False, "new_rule_shadowed_by": None,
+                         "new_rule_outranked": False, "new_rule_outranked_by": None}),
+            # new_rule_outranked is True when same-tier existing rule has higher status precedence.
+            dict(name="test_new_rule_outranked_same_tier",
+                 rule=(r"Task.*", S.STATUS_MALWARE, S.MATCH_REGEX),
+                 post=(r"Task.*", "regex", "C", "Task: something here"),
+                 expect={"matched": True, "new_rule_shadowed": False,
+                         "new_rule_outranked": True, "new_rule_outranked_by": "malware",
+                         "combined_status": "B"}),
+            # new_rule_outranked is False when new rule's status wins.
+            dict(name="test_new_rule_not_outranked_when_it_wins",
+                 rule=(r"evil\d+", S.STATUS_CLEAN, S.MATCH_REGEX),
+                 post=(r"evil\d+", "regex", "B", "evil123 found"),
+                 expect={"matched": True, "new_rule_outranked": False, "combined_status": "B"}),
+            # new_rule_outranked is False when both have the same status.
+            dict(name="test_new_rule_not_outranked_when_same_status",
+                 rule=("safe", S.STATUS_CLEAN, S.MATCH_SUBSTRING),
+                 post=("safe", "substring", "C", "safe text here"),
+                 expect={"matched": True, "new_rule_outranked": False}),
+            # new_rule_outranked is False when no existing rules match.
+            dict(name="test_new_rule_not_outranked_when_no_existing",
+                 rule=None,
+                 post=("unique", "substring", "C", "unique text"),
+                 expect={"matched": True, "new_rule_outranked": False,
+                         "new_rule_outranked_by": None}),
+        ]
+        from ..analyzer import invalidate_rule_buckets_cache
 
-    def test_combined_status_respects_matcher_precedence(self):
-        """A new substring rule shadows an existing regex rule (substring > regex)."""
-        make_rule(
-            r"evil\d+",
-            owner=self.user,
-            status=ClassificationRule.STATUS_MALWARE,
-            match_type=ClassificationRule.MATCH_REGEX,
-        )
-        response = self._post({
-            "source_text": "evil",
-            "match_type": "substring",
-            "status": "C",
-            "lines": ["evil123 here"],
-        })
-        data = response.json()
-        result = data["results"][0]
-        self.assertTrue(result["matched"])
-        self.assertEqual(result["combined_status"], "C")
-
-    def test_combined_status_new_rule_shadowed_by_higher_matcher(self):
-        """A new regex rule is shadowed by an existing substring rule."""
-        make_rule(
-            "known",
-            owner=self.user,
-            status=ClassificationRule.STATUS_CLEAN,
-            match_type=ClassificationRule.MATCH_SUBSTRING,
-        )
-        response = self._post({
-            "source_text": r"known.*line",
-            "match_type": "regex",
-            "status": "B",
-            "lines": ["known-good line"],
-        })
-        data = response.json()
-        result = data["results"][0]
-        self.assertTrue(result["matched"])
-        self.assertEqual(result["combined_status"], "C")
-
-    # -- New rule shadowed flag --
-
-    def test_new_rule_shadowed_flag_set_when_lower_tier(self):
-        """new_rule_shadowed is True when new regex rule is shadowed by existing substring."""
-        make_rule(
-            "known",
-            owner=self.user,
-            status=ClassificationRule.STATUS_CLEAN,
-            match_type=ClassificationRule.MATCH_SUBSTRING,
-        )
-        response = self._post({
-            "source_text": r"known.*line",
-            "match_type": "regex",
-            "status": "B",
-            "lines": ["known-good line"],
-        })
-        result = response.json()["results"][0]
-        self.assertTrue(result["matched"])
-        self.assertTrue(result["new_rule_shadowed"])
-        # new regex rule (priority 3) shadowed by existing substring rule (priority 7)
-        self.assertEqual(result["new_rule_shadowed_by"], "priority 7")
-        self.assertEqual(result["new_rule_priority"], 3)
-        self.assertEqual(result["existing_priority"], 7)
-
-    def test_new_rule_not_shadowed_when_higher_tier(self):
-        """new_rule_shadowed is False when new substring rule shadows existing regex."""
-        make_rule(
-            r"evil\d+",
-            owner=self.user,
-            status=ClassificationRule.STATUS_MALWARE,
-            match_type=ClassificationRule.MATCH_REGEX,
-        )
-        response = self._post({
-            "source_text": "evil",
-            "match_type": "substring",
-            "status": "C",
-            "lines": ["evil123 here"],
-        })
-        result = response.json()["results"][0]
-        self.assertTrue(result["matched"])
-        self.assertFalse(result["new_rule_shadowed"])
-        self.assertIsNone(result["new_rule_shadowed_by"])
-
-    def test_new_rule_not_shadowed_when_same_tier(self):
-        """new_rule_shadowed is False when both rules are same matcher tier."""
-        make_rule(
-            "shared",
-            owner=self.user,
-            status=ClassificationRule.STATUS_CLEAN,
-            match_type=ClassificationRule.MATCH_SUBSTRING,
-        )
-        response = self._post({
-            "source_text": "shared",
-            "match_type": "substring",
-            "status": "B",
-            "lines": ["shared text here"],
-        })
-        result = response.json()["results"][0]
-        self.assertTrue(result["matched"])
-        self.assertFalse(result["new_rule_shadowed"])
-
-    def test_new_rule_not_shadowed_when_no_existing_matches(self):
-        """new_rule_shadowed is False when no existing rules match."""
-        response = self._post({
-            "source_text": "unique-pattern",
-            "match_type": "substring",
-            "status": "B",
-            "lines": ["this has unique-pattern inside"],
-        })
-        result = response.json()["results"][0]
-        self.assertTrue(result["matched"])
-        self.assertFalse(result["new_rule_shadowed"])
-
-    def test_new_rule_shadowed_by_exact_over_substring(self):
-        """new_rule_shadowed when new substring is shadowed by existing exact."""
-        line = "EXACT-MATCH-LINE"
-        make_rule(
-            line,
-            owner=self.user,
-            status=ClassificationRule.STATUS_CLEAN,
-            match_type=ClassificationRule.MATCH_EXACT,
-        )
-        response = self._post({
-            "source_text": "EXACT",
-            "match_type": "substring",
-            "status": "B",
-            "lines": [line],
-        })
-        result = response.json()["results"][0]
-        self.assertTrue(result["matched"])
-        self.assertTrue(result["new_rule_shadowed"])
-        # new substring rule (priority 7) shadowed by existing exact rule (priority 19)
-        self.assertEqual(result["new_rule_shadowed_by"], "priority 19")
-        self.assertEqual(result["new_rule_priority"], 7)
-        self.assertEqual(result["existing_priority"], 19)
-
-    def test_shadowed_fields_present_when_not_matched(self):
-        """new_rule_shadowed fields are present even when new rule doesn't match."""
-        response = self._post({
-            "source_text": "no-match",
-            "match_type": "substring",
-            "status": "B",
-            "lines": ["something else"],
-        })
-        result = response.json()["results"][0]
-        self.assertFalse(result["matched"])
-        self.assertFalse(result["new_rule_shadowed"])
-        self.assertIsNone(result["new_rule_shadowed_by"])
-
-    # -- New rule outranked flag --
-
-    def test_new_rule_outranked_same_tier(self):
-        """new_rule_outranked is True when same-tier existing rule has higher status precedence."""
-        make_rule(
-            r"Task.*",
-            owner=self.user,
-            status=ClassificationRule.STATUS_MALWARE,
-            match_type=ClassificationRule.MATCH_REGEX,
-        )
-        response = self._post({
-            "source_text": r"Task.*",
-            "match_type": "regex",
-            "status": "C",
-            "lines": ["Task: something here"],
-        })
-        result = response.json()["results"][0]
-        self.assertTrue(result["matched"])
-        self.assertFalse(result["new_rule_shadowed"])
-        self.assertTrue(result["new_rule_outranked"])
-        self.assertEqual(result["new_rule_outranked_by"], "malware")
-        self.assertEqual(result["combined_status"], "B")
-
-    def test_new_rule_not_outranked_when_it_wins(self):
-        """new_rule_outranked is False when new rule's status wins."""
-        make_rule(
-            r"evil\d+",
-            owner=self.user,
-            status=ClassificationRule.STATUS_CLEAN,
-            match_type=ClassificationRule.MATCH_REGEX,
-        )
-        response = self._post({
-            "source_text": r"evil\d+",
-            "match_type": "regex",
-            "status": "B",
-            "lines": ["evil123 found"],
-        })
-        result = response.json()["results"][0]
-        self.assertTrue(result["matched"])
-        self.assertFalse(result["new_rule_outranked"])
-        self.assertEqual(result["combined_status"], "B")
-
-    def test_new_rule_not_outranked_when_same_status(self):
-        """new_rule_outranked is False when both have the same status."""
-        make_rule(
-            "safe",
-            owner=self.user,
-            status=ClassificationRule.STATUS_CLEAN,
-            match_type=ClassificationRule.MATCH_SUBSTRING,
-        )
-        response = self._post({
-            "source_text": "safe",
-            "match_type": "substring",
-            "status": "C",
-            "lines": ["safe text here"],
-        })
-        result = response.json()["results"][0]
-        self.assertTrue(result["matched"])
-        self.assertFalse(result["new_rule_outranked"])
-
-    def test_new_rule_not_outranked_when_no_existing(self):
-        """new_rule_outranked is False when no existing rules match."""
-        response = self._post({
-            "source_text": "unique",
-            "match_type": "substring",
-            "status": "C",
-            "lines": ["unique text"],
-        })
-        result = response.json()["results"][0]
-        self.assertTrue(result["matched"])
-        self.assertFalse(result["new_rule_outranked"])
-        self.assertIsNone(result["new_rule_outranked_by"])
-
-    def test_outranked_fields_present_when_not_matched(self):
-        """new_rule_outranked fields are present even when new rule doesn't match."""
-        response = self._post({
-            "source_text": "no-match",
-            "match_type": "substring",
-            "status": "B",
-            "lines": ["something else"],
-        })
-        result = response.json()["results"][0]
-        self.assertFalse(result["matched"])
-        self.assertFalse(result["new_rule_outranked"])
-        self.assertIsNone(result["new_rule_outranked_by"])
+        for case in cases:
+            with self.subTest(case["name"]):
+                rule = None
+                if case["rule"] is not None:
+                    source, status, match_type = case["rule"]
+                    rule = make_rule(source, owner=self.user, status=status, match_type=match_type)
+                try:
+                    source_text, match_type, status, line = case["post"]
+                    result = self._post({
+                        "source_text": source_text,
+                        "match_type": match_type,
+                        "status": status,
+                        "lines": [line],
+                    }).json()["results"][0]
+                    for field, expected in case["expect"].items():
+                        if expected is True:
+                            self.assertTrue(result[field], field)
+                        elif expected is False:
+                            self.assertFalse(result[field], field)
+                        elif expected is None:
+                            self.assertIsNone(result[field], field)
+                        else:
+                            self.assertEqual(result[field], expected, field)
+                finally:
+                    # The next row must not see this row's existing rule.
+                    if rule is not None:
+                        rule.delete()
+                        invalidate_rule_buckets_cache()
 
     # -- Multi-pattern aggregation --
 

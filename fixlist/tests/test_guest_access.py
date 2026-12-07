@@ -2,6 +2,7 @@
 
 import json
 
+from django.db import transaction
 from django.test import TestCase
 from django.urls import reverse
 
@@ -19,22 +20,26 @@ def _set_guest_token(token: str = GUEST_TOKEN):
 
 
 class GuestAnalyzerAccessTests(TestCase):
-    def test_analyzer_redirects_when_token_unset(self):
-        # Default: no token configured.
-        response = self.client.get(reverse('log_analyzer') + '?guest=anything')
-        self.assertEqual(response.status_code, 302)
-        self.assertIn(reverse('login'), response.url)
-
-    def test_analyzer_redirects_when_token_wrong(self):
-        _set_guest_token()
-        response = self.client.get(reverse('log_analyzer') + '?guest=wrong-value')
-        self.assertEqual(response.status_code, 302)
-        self.assertIn(reverse('login'), response.url)
-
-    def test_analyzer_redirects_when_token_blank(self):
-        _set_guest_token('')  # explicitly empty
-        response = self.client.get(reverse('log_analyzer') + f'?guest={GUEST_TOKEN}')
-        self.assertEqual(response.status_code, 302)
+    def test_analyzer_redirects_without_valid_guest_token(self):
+        # (old test name, configured token or None to leave it unset, guest param,
+        #  whether the redirect must go to the login page)
+        cases = [
+            # Default: no token configured.
+            ('test_analyzer_redirects_when_token_unset', None, 'anything', True),
+            ('test_analyzer_redirects_when_token_wrong', GUEST_TOKEN, 'wrong-value', True),
+            # Explicitly empty token.
+            ('test_analyzer_redirects_when_token_blank', '', GUEST_TOKEN, False),
+        ]
+        for name, configured, guest, to_login in cases:
+            # Roll the configured token back so every row starts from the default.
+            with self.subTest(name), transaction.atomic():
+                if configured is not None:
+                    _set_guest_token(configured)
+                response = self.client.get(reverse('log_analyzer') + f'?guest={guest}')
+                self.assertEqual(response.status_code, 302)
+                if to_login:
+                    self.assertIn(reverse('login'), response.url)
+                transaction.set_rollback(True)
 
     def test_analyzer_renders_for_valid_guest(self):
         _set_guest_token()
@@ -125,46 +130,50 @@ class GuestAnalyzerApiTests(TestCase):
         # Returns 200 on valid parse, 400 on parse failure — both are non-redirects.
         self.assertIn(response.status_code, (200, 400))
 
-    def test_persist_rules_api_blocks_guests(self):
-        before = ClassificationRule.objects.count()
-        response = self._post_json('persist_pending_rule_changes_api', {'pending_changes': []})
-        self.assertEqual(response.status_code, 403)
-        self.assertEqual(ClassificationRule.objects.count(), before)
+    def test_write_endpoints_block_guests(self):
+        def uploaded_log_content_url():
+            upload = make_uploaded_log(upload_id='locked-vault')
+            return reverse('uploaded_log_content_api', args=[upload.upload_id])
 
-    def test_preview_rules_api_blocks_guests(self):
-        response = self._post_json('preview_pending_rule_changes_api', {'pending_changes': []})
-        self.assertEqual(response.status_code, 403)
-
-    def test_uploaded_log_content_api_blocks_guests(self):
-        upload = make_uploaded_log(upload_id='locked-vault')
-        response = self.client.get(
-            reverse('uploaded_log_content_api', args=[upload.upload_id])
-            + f'?guest={GUEST_TOKEN}'
-        )
-        self.assertEqual(response.status_code, 403)
-
-    def test_create_fixlist_view_blocks_guests(self):
-        before = Fixlist.objects.count()
-        response = self.client.get(reverse('create_fixlist') + f'?guest={GUEST_TOKEN}')
-        self.assertEqual(response.status_code, 403)
-        self.assertEqual(Fixlist.objects.count(), before)
+        # (old test name, method, url, JSON payload, model whose row count must not change)
+        cases = [
+            ('test_persist_rules_api_blocks_guests', 'post',
+             lambda: reverse('persist_pending_rule_changes_api'), {'pending_changes': []},
+             ClassificationRule),
+            ('test_preview_rules_api_blocks_guests', 'post',
+             lambda: reverse('preview_pending_rule_changes_api'), {'pending_changes': []}, None),
+            ('test_uploaded_log_content_api_blocks_guests', 'get',
+             uploaded_log_content_url, None, None),
+            ('test_create_fixlist_view_blocks_guests', 'get',
+             lambda: reverse('create_fixlist'), None, Fixlist),
+        ]
+        for name, method, url, payload, counted_model in cases:
+            with self.subTest(name):
+                guest_url = url() + f'?guest={GUEST_TOKEN}'
+                before = counted_model.objects.count() if counted_model else None
+                if method == 'post':
+                    response = self.client.post(
+                        guest_url, data=json.dumps(payload), content_type='application/json',
+                    )
+                else:
+                    response = self.client.get(guest_url)
+                self.assertEqual(response.status_code, 403)
+                if counted_model:
+                    self.assertEqual(counted_model.objects.count(), before)
 
 
 class GuestHelpPageTests(TestCase):
-    def test_help_redirects_without_token(self):
+    def test_help_requires_valid_guest_token(self):
         _set_guest_token()
-        response = self.client.get(reverse('help'))
-        self.assertEqual(response.status_code, 302)
-
-    def test_help_renders_with_valid_token(self):
-        _set_guest_token()
-        response = self.client.get(reverse('help') + f'?guest={GUEST_TOKEN}')
-        self.assertEqual(response.status_code, 200)
-
-    def test_help_redirects_with_wrong_token(self):
-        _set_guest_token()
-        response = self.client.get(reverse('help') + '?guest=wrong')
-        self.assertEqual(response.status_code, 302)
+        cases = [
+            ('test_help_redirects_without_token', '', 302),
+            ('test_help_renders_with_valid_token', f'?guest={GUEST_TOKEN}', 200),
+            ('test_help_redirects_with_wrong_token', '?guest=wrong', 302),
+        ]
+        for name, query, status in cases:
+            with self.subTest(name):
+                response = self.client.get(reverse('help') + query)
+                self.assertEqual(response.status_code, status)
 
 
 class GuestTokenRotationTests(TestCase):

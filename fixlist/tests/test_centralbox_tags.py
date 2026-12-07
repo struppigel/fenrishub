@@ -4,7 +4,6 @@ and the limit on automatic checks for logs with many hashes."""
 import json
 from datetime import timedelta
 
-from django.core.cache import cache
 from django.test import TestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
@@ -14,7 +13,8 @@ from ..models import HashVerdict, RuleTag, TagCategory, UploadedLog, UploadedLog
 from ..rule_sets import SHARED_RULE_SET_KEY
 from ..tagging import found_tags_by_upload, logs_with_tags, save_tag, serialize_tag
 from ..views.centralbox import page_hash_context
-from .factories import make_uploaded_log, make_user
+from .centralbox_shared import CentralboxLogMixin
+from .factories import make_uploaded_log
 from .test_log_highlighting import MALWAREBYTES
 
 SHA = '033bb9eef12e0e23adb36c9788edaa342704362512a8113d6aaeec3e01bf83ad'
@@ -28,13 +28,9 @@ def store(sha=SHA, verdict='malicious', family='asyncrat', malware_type='stealer
     )
 
 
-class CentralboxTagTests(TestCase):
+class CentralboxTagTests(CentralboxLogMixin, TestCase):
     def setUp(self):
-        cache.clear()
-        self.user = make_user()
-        self.client.force_login(self.user)
-        self.upload = make_uploaded_log('mb-log', log_type='Malwarebytes', content=MALWAREBYTES, forum_username='nobody')
-        UploadedLogFileHash.rebuild_for(self.upload)
+        super().setUp()
         self.category = TagCategory.objects.create(name='family test', priority=7)
 
     def tag(self, name='AsyncRAT', pattern='asyncrat', **extra):

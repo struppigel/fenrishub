@@ -1,3 +1,5 @@
+from django.core.cache import cache
+from django.db import transaction
 from django.test import TestCase
 from django.urls import reverse
 
@@ -810,69 +812,45 @@ class UploadedLogListViewTests(UploadedLogSharedSetupMixin, TestCase):
         self.assertIn('alice_user', list(response.context['all_usernames']))
         self.assertIn('bob_user', list(response.context['all_usernames']))
 
-    def test_search_filters_by_upload_id(self):
-        UploadedLog.objects.create(
-            upload_id='amber-wolf', forum_username='user1',
-            original_filename='a.txt', content='aaa', recipient_user=self.user,
-        )
-        UploadedLog.objects.create(
-            upload_id='azure-bear', forum_username='user2',
-            original_filename='b.txt', content='bbb', recipient_user=self.user,
-        )
-        self.client.login(username='alice', password='password123')
+    def test_search_filters(self):
+        # Each row uploads two logs (amber-wolf, azure-bear) that differ in one searchable
+        # field, searches for it and expects exactly one of them listed.
+        # (old test name, amber-wolf fields, azure-bear fields, query, listed, not listed)
+        rows = [
+            ('search_filters_by_upload_id',
+             {'forum_username': 'user1', 'original_filename': 'a.txt'},
+             {'forum_username': 'user2', 'original_filename': 'b.txt'},
+             {'q': 'amber'}, 'amber-wolf', 'azure-bear'),
+            ('search_filters_by_forum_username',
+             {'forum_username': 'alice_user', 'original_filename': 'a.txt'},
+             {'forum_username': 'bob_user', 'original_filename': 'b.txt'},
+             {'q': 'bob_user'}, 'azure-bear', 'amber-wolf'),
+            ('search_filters_by_assignee_username',
+             {'forum_username': 'user1', 'original_filename': 'a.txt'},
+             {'forum_username': 'user2', 'original_filename': 'b.txt', 'recipient_user': self.other_user},
+             {'q': 'bob', 'channel': 'all'}, 'azure-bear', 'amber-wolf'),
+            ('search_filters_by_filename',
+             {'forum_username': 'user1', 'original_filename': 'FRST.txt'},
+             {'forum_username': 'user2', 'original_filename': 'Fixlog.txt'},
+             {'q': 'fixlog'}, 'azure-bear', 'amber-wolf'),
+        ]
+        self.client.force_login(self.user)
+        for name, amber_fields, azure_fields, query, listed, not_listed in rows:
+            # A rolled-back savepoint per row: the next row uploads the same upload ids afresh.
+            with self.subTest(name), transaction.atomic():
+                cache.clear()
+                UploadedLog.objects.create(
+                    upload_id='amber-wolf', content='aaa', **{'recipient_user': self.user, **amber_fields},
+                )
+                UploadedLog.objects.create(
+                    upload_id='azure-bear', content='bbb', **{'recipient_user': self.user, **azure_fields},
+                )
 
-        response = self.client.get(reverse('uploaded_logs'), {'q': 'amber'})
+                response = self.client.get(reverse('uploaded_logs'), query)
 
-        self.assertContains(response, 'amber-wolf')
-        self.assertNotContains(response, 'azure-bear')
-
-    def test_search_filters_by_forum_username(self):
-        UploadedLog.objects.create(
-            upload_id='amber-wolf', forum_username='alice_user',
-            original_filename='a.txt', content='aaa', recipient_user=self.user,
-        )
-        UploadedLog.objects.create(
-            upload_id='azure-bear', forum_username='bob_user',
-            original_filename='b.txt', content='bbb', recipient_user=self.user,
-        )
-        self.client.login(username='alice', password='password123')
-
-        response = self.client.get(reverse('uploaded_logs'), {'q': 'bob_user'})
-
-        self.assertContains(response, 'azure-bear')
-        self.assertNotContains(response, 'amber-wolf')
-
-    def test_search_filters_by_assignee_username(self):
-        UploadedLog.objects.create(
-            upload_id='amber-wolf', forum_username='user1',
-            original_filename='a.txt', content='aaa', recipient_user=self.user,
-        )
-        UploadedLog.objects.create(
-            upload_id='azure-bear', forum_username='user2',
-            original_filename='b.txt', content='bbb', recipient_user=self.other_user,
-        )
-        self.client.login(username='alice', password='password123')
-
-        response = self.client.get(reverse('uploaded_logs'), {'q': 'bob', 'channel': 'all'})
-
-        self.assertContains(response, 'azure-bear')
-        self.assertNotContains(response, 'amber-wolf')
-
-    def test_search_filters_by_filename(self):
-        UploadedLog.objects.create(
-            upload_id='amber-wolf', forum_username='user1',
-            original_filename='FRST.txt', content='aaa', recipient_user=self.user,
-        )
-        UploadedLog.objects.create(
-            upload_id='azure-bear', forum_username='user2',
-            original_filename='Fixlog.txt', content='bbb', recipient_user=self.user,
-        )
-        self.client.login(username='alice', password='password123')
-
-        response = self.client.get(reverse('uploaded_logs'), {'q': 'fixlog'})
-
-        self.assertContains(response, 'azure-bear')
-        self.assertNotContains(response, 'amber-wolf')
+                self.assertContains(response, listed)
+                self.assertNotContains(response, not_listed)
+                transaction.set_rollback(True)
 
     def _create_typed_logs(self):
         UploadedLog.objects.create(
@@ -888,38 +866,33 @@ class UploadedLogListViewTests(UploadedLogSharedSetupMixin, TestCase):
             content='ccc', log_type='Unknown', recipient_user=self.user,
         )
 
-    def test_log_type_filter_defaults_to_all_log_types(self):
+    def test_log_type_filter(self):
+        # (old test name, query, expected log_type_filter or None = not checked, listed, not listed)
+        rows = [
+            ('log_type_filter_defaults_to_all_log_types', {}, '',
+             ['frst-wolf', 'fixlog-bear', 'unknown-fox'], []),
+            ('log_type_filter_shows_only_matching_type', {'type': 'Fixlog'}, 'Fixlog',
+             ['fixlog-bear'], ['frst-wolf', 'unknown-fox']),
+            ('log_type_filter_unknown_shows_only_unknown_logs', {'type': 'Unknown'}, None,
+             ['unknown-fox'], ['frst-wolf', 'fixlog-bear']),
+            ('log_type_filter_ignores_unavailable_type', {'type': 'NoSuchType'}, '',
+             ['frst-wolf', 'fixlog-bear'], []),
+        ]
         self._create_typed_logs()
-        self.client.login(username='alice', password='password123')
+        self.client.force_login(self.user)
+        for name, query, expected_filter, listed, not_listed in rows:
+            with self.subTest(name):
+                cache.clear()
+                response = self.client.get(reverse('uploaded_logs'), query)
 
-        response = self.client.get(reverse('uploaded_logs'))
-
-        self.assertEqual(response.context['log_type_filter'], '')
-        self.assertContains(response, '<option value="">all log types</option>', html=True)
-        self.assertContains(response, 'frst-wolf')
-        self.assertContains(response, 'fixlog-bear')
-        self.assertContains(response, 'unknown-fox')
-
-    def test_log_type_filter_shows_only_matching_type(self):
-        self._create_typed_logs()
-        self.client.login(username='alice', password='password123')
-
-        response = self.client.get(reverse('uploaded_logs'), {'type': 'Fixlog'})
-
-        self.assertEqual(response.context['log_type_filter'], 'Fixlog')
-        self.assertContains(response, 'fixlog-bear')
-        self.assertNotContains(response, 'frst-wolf')
-        self.assertNotContains(response, 'unknown-fox')
-
-    def test_log_type_filter_unknown_shows_only_unknown_logs(self):
-        self._create_typed_logs()
-        self.client.login(username='alice', password='password123')
-
-        response = self.client.get(reverse('uploaded_logs'), {'type': 'Unknown'})
-
-        self.assertContains(response, 'unknown-fox')
-        self.assertNotContains(response, 'frst-wolf')
-        self.assertNotContains(response, 'fixlog-bear')
+                if expected_filter is not None:
+                    self.assertEqual(response.context['log_type_filter'], expected_filter)
+                if not query:  # the default view offers the "all log types" choice
+                    self.assertContains(response, '<option value="">all log types</option>', html=True)
+                for upload_id in listed:
+                    self.assertContains(response, upload_id)
+                for upload_id in not_listed:
+                    self.assertNotContains(response, upload_id)
 
     def test_log_type_options_always_include_unknown_last(self):
         UploadedLog.objects.create(
@@ -931,16 +904,6 @@ class UploadedLogListViewTests(UploadedLogSharedSetupMixin, TestCase):
         response = self.client.get(reverse('uploaded_logs'))
 
         self.assertEqual(response.context['all_log_types'], ['FRST', 'Unknown'])
-
-    def test_log_type_filter_ignores_unavailable_type(self):
-        self._create_typed_logs()
-        self.client.login(username='alice', password='password123')
-
-        response = self.client.get(reverse('uploaded_logs'), {'type': 'NoSuchType'})
-
-        self.assertEqual(response.context['log_type_filter'], '')
-        self.assertContains(response, 'frst-wolf')
-        self.assertContains(response, 'fixlog-bear')
 
     def test_log_type_filter_is_preserved_in_pagination_and_actions(self):
         for index in range(9):

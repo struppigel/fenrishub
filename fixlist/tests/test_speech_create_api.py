@@ -31,44 +31,33 @@ class SpeechCreateApiTests(TestCase):
         response = self.client.get(self.url)
         self.assertEqual(response.status_code, 405)
 
-    def test_rejects_invalid_json(self):
-        response = self.client.post(self.url, 'not json', content_type='application/json')
-        self.assertEqual(response.status_code, 400)
-        self.assertIn('error', response.json())
+    def test_rejects_invalid_payloads(self):
+        # (old test name, body (a dict is sent as JSON), text the error must contain,
+        #  also check that no speech was saved?)
+        rows = [
+            ('rejects_invalid_json', 'not json', None, False),
+            ('rejects_blank_name', {'name': '   ', 'content': 'hello'}, 'name is required', True),
+            ('rejects_blank_content', {'name': 'greeting', 'content': '   '}, 'content is required', True),
+            ('rejects_overlong_name', {'name': 'x' * 256, 'content': 'hello'}, None, True),
+            ('rejects_overlong_category', {'name': 'greeting', 'content': 'hello', 'category': 'c' * 256}, None, True),
+            ('rejects_non_string_name', {'name': 42, 'content': 'hello'}, 'must be a string', False),
+            ('rejects_non_boolean_is_shared', {'name': 'greeting', 'content': 'hello', 'is_shared': 'yes'},
+             'must be a boolean', False),
+        ]
+        for name, body, error_text, check_nothing_saved in rows:
+            with self.subTest(name):
+                if isinstance(body, dict):
+                    response = self._post(body)
+                else:
+                    response = self.client.post(self.url, body, content_type='application/json')
 
-    def test_rejects_blank_name(self):
-        response = self._post({'name': '   ', 'content': 'hello'})
-        self.assertEqual(response.status_code, 400)
-        self.assertIn('name is required', response.json()['error'])
-        self.assertFalse(Speech.objects.exists())
-
-    def test_rejects_blank_content(self):
-        response = self._post({'name': 'greeting', 'content': '   '})
-        self.assertEqual(response.status_code, 400)
-        self.assertIn('content is required', response.json()['error'])
-        self.assertFalse(Speech.objects.exists())
-
-    def test_rejects_overlong_name(self):
-        response = self._post({'name': 'x' * 256, 'content': 'hello'})
-        self.assertEqual(response.status_code, 400)
-        self.assertIn('error', response.json())
-        self.assertFalse(Speech.objects.exists())
-
-    def test_rejects_overlong_category(self):
-        response = self._post({'name': 'greeting', 'content': 'hello', 'category': 'c' * 256})
-        self.assertEqual(response.status_code, 400)
-        self.assertIn('error', response.json())
-        self.assertFalse(Speech.objects.exists())
-
-    def test_rejects_non_string_name(self):
-        response = self._post({'name': 42, 'content': 'hello'})
-        self.assertEqual(response.status_code, 400)
-        self.assertIn('must be a string', response.json()['error'])
-
-    def test_rejects_non_boolean_is_shared(self):
-        response = self._post({'name': 'greeting', 'content': 'hello', 'is_shared': 'yes'})
-        self.assertEqual(response.status_code, 400)
-        self.assertIn('must be a boolean', response.json()['error'])
+                self.assertEqual(response.status_code, 400)
+                if error_text is None:
+                    self.assertIn('error', response.json())
+                else:
+                    self.assertIn(error_text, response.json()['error'])
+                if check_nothing_saved:
+                    self.assertFalse(Speech.objects.exists())
 
     def test_rejects_duplicate_name_and_leaves_original_intact(self):
         Speech.objects.create(owner=self.user, name='greeting', content='original')

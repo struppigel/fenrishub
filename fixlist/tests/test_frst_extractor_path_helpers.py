@@ -9,7 +9,9 @@ original. These tests cover the user-reported bug case (`Lucian` → only the
 filename was highlighted instead of the full path).
 """
 
-from django.test import TestCase
+import re
+
+from django.test import SimpleTestCase
 
 from ..frst_extractors import (
     _ALL_EXTRACTORS,
@@ -22,13 +24,95 @@ from ..frst_extractors import (
 )
 
 
-class FindValuePositionLiteralTests(TestCase):
-    def test_literal_match_returns_span(self):
-        source = "prefix C:\\ProgramData\\Zam suffix"
-        result = find_value_position("C:\\ProgramData\\Zam", source, field_name="filepath")
-        self.assertIsNotNone(result)
-        start, end = result
-        self.assertEqual(source[start:end], "C:\\ProgramData\\Zam")
+class FindValuePositionTests(SimpleTestCase):
+    """The user's reported bug: normalized rule.filepath should still locate
+    the original path inside source_text after normalize_path() rewrites."""
+
+    # (old test name, stored value, source line, expected span text); field_name="filepath"
+    SPAN_CASES = [
+        (
+            'literal_match_returns_span',
+            "C:\\ProgramData\\Zam",
+            "prefix C:\\ProgramData\\Zam suffix",
+            "C:\\ProgramData\\Zam",
+        ),
+        (
+            # Reproduces user example #2: rule stored "username", line has "Lucian".
+            'username_normalization_matches_original_user',
+            r"C:\Users\username\Raxec",
+            r"2026-04-14 18:05 - 2026-04-14 18:05 - 000000000 ____D "
+            r"C:\Users\Lucian\Raxec",
+            r"C:\Users\Lucian\Raxec",
+        ),
+        (
+            # normalize_path rewrites "C:\Users\Default User" to "C:\Users\username";
+            # with no backslash after the user, the name runs to the end of the path.
+            'path_ending_in_the_user_folder_matches_the_original_user',
+            r"C:\Users\username",
+            r"2026-07-20 12:10 - 2026-07-20 12:10 - 000000000 _SHDL C:\Users\Default User",
+            r"C:\Users\Default User",
+        ),
+        (
+            'path_ending_in_the_user_folder_stops_before_frst_details',
+            r"C:\Users\username",
+            r"Task: {9ADF6FEE} - System32\Tasks\X => C:\Users\Tuan [213708 2026-07-07] () [File not signed]",
+            r"C:\Users\Tuan",
+        ),
+        (
+            # normalize_path forces the drive to C:; original line had D:.
+            'drive_letter_normalization_matches_other_drive',
+            r"C:\Tools\bad.exe",
+            "FRST line referring to D:\\Tools\\bad.exe",
+            "D:\\Tools\\bad.exe",
+        ),
+        (
+            'firefox_profile_normalization_matches_actual_profile',
+            r"C:\Users\username\AppData\Roaming\Mozilla\Firefox\Profiles\profile\extensions",
+            r"FF Extension at "
+            r"C:\Users\Lucian\AppData\Roaming\Mozilla\Firefox\Profiles\abc123.default-release\extensions",
+            r"C:\Users\Lucian\AppData\Roaming\Mozilla\Firefox\Profiles\abc123.default-release\extensions",
+        ),
+        (
+            'chromium_profile_normalization_matches_numbered_profile',
+            r"c:\users\username\appdata\local\google\chrome\user data\profile\extensions\fheoggkfdfchfphceeifdbepaooicaho",
+            r"CHR Extension: (McAfee WebAdvisor) - "
+            r"C:\Users\jsnip\AppData\Local\Google\Chrome\User Data\Profile 2\Extensions\fheoggkfdfchfphceeifdbepaooicaho",
+            r"C:\Users\jsnip\AppData\Local\Google\Chrome\User Data\Profile 2\Extensions\fheoggkfdfchfphceeifdbepaooicaho",
+        ),
+        (
+            'chromium_profile_normalization_matches_default_profile',
+            r"c:\users\username\appdata\local\google\chrome\user data\profile\extensions\fheoggkfdfchfphceeifdbepaooicaho",
+            r"CHR Extension: (X) - "
+            r"C:\Users\jsnip\AppData\Local\Google\Chrome\User Data\Default\Extensions\fheoggkfdfchfphceeifdbepaooicaho",
+            r"C:\Users\jsnip\AppData\Local\Google\Chrome\User Data\Default\Extensions\fheoggkfdfchfphceeifdbepaooicaho",
+        ),
+        (
+            'chromium_profile_normalization_matches_edge',
+            r"c:\users\username\appdata\local\microsoft\edge\user data\profile\extensions\abc",
+            r"Edge Extension: (X) - C:\Users\jsnip\AppData\Local\Microsoft\Edge\User Data\Profile 1\Extensions\abc",
+            r"C:\Users\jsnip\AppData\Local\Microsoft\Edge\User Data\Profile 1\Extensions\abc",
+        ),
+        (
+            'chromium_profile_normalization_matches_brave',
+            r"c:\users\username\appdata\local\bravesoftware\brave-browser\user data\profile\extensions\abc",
+            r"BRA Extension: (X) - C:\Users\jsnip\AppData\Local\BraveSoftware\Brave-Browser\User Data\Default\Extensions\abc",
+            r"C:\Users\jsnip\AppData\Local\BraveSoftware\Brave-Browser\User Data\Default\Extensions\abc",
+        ),
+        (
+            'chromium_profile_normalization_matches_vivaldi',
+            r"c:\users\username\appdata\local\vivaldi\user data\profile\extensions\abc",
+            r"VIV Extension: (X) - C:\Users\Sammy\AppData\Local\Vivaldi\User Data\Default\Extensions\abc",
+            r"C:\Users\Sammy\AppData\Local\Vivaldi\User Data\Default\Extensions\abc",
+        ),
+    ]
+
+    def test_returns_original_span(self):
+        for name, value, source, expected in self.SPAN_CASES:
+            with self.subTest(name):
+                result = find_value_position(value, source, field_name="filepath")
+                self.assertIsNotNone(result)
+                start, end = result
+                self.assertEqual(source[start:end], expected)
 
     def test_literal_match_is_case_insensitive(self):
         source = "row C:\\Program Files\\App\\thing.exe"
@@ -37,150 +121,26 @@ class FindValuePositionLiteralTests(TestCase):
         start, end = result
         self.assertEqual(source[start:end].lower(), "c:\\program files\\app\\thing.exe")
 
-    def test_empty_value_returns_none(self):
-        self.assertIsNone(find_value_position("", "anything", field_name="filepath"))
+    # (old test name, stored value, source line, field_name)
+    NONE_CASES = [
+        ('empty_value_returns_none', "", "anything", "filepath"),
+        ('empty_source_returns_none', "C:\\foo", "", "filepath"),
+        ('no_match_returns_none', "C:\\absent", "totally unrelated text", "filepath"),
+        (
+            # `name` shouldn't be treated as a path; if literal misses, return None.
+            # Stored normalized value is "username" — literal match would succeed,
+            # so use a value that doesn't appear at all but resembles a path.
+            'non_path_field_does_not_use_fuzzy_fallback',
+            r"C:\Users\username\Raxec",
+            "Some line with username Lucian on it",
+            "name",
+        ),
+    ]
 
-    def test_empty_source_returns_none(self):
-        self.assertIsNone(find_value_position("C:\\foo", "", field_name="filepath"))
-
-    def test_no_match_returns_none(self):
-        self.assertIsNone(
-            find_value_position("C:\\absent", "totally unrelated text", field_name="filepath")
-        )
-
-
-class FindValuePositionDenormalizedTests(TestCase):
-    """The user's reported bug: normalized rule.filepath should still locate
-    the original path inside source_text after normalize_path() rewrites."""
-
-    def test_username_normalization_matches_original_user(self):
-        # Reproduces user example #2: rule stored "username", line has "Lucian".
-        source = (
-            r"2026-04-14 18:05 - 2026-04-14 18:05 - 000000000 ____D "
-            r"C:\Users\Lucian\Raxec"
-        )
-        result = find_value_position(
-            r"C:\Users\username\Raxec", source, field_name="filepath"
-        )
-        self.assertIsNotNone(result)
-        start, end = result
-        self.assertEqual(source[start:end], r"C:\Users\Lucian\Raxec")
-
-    def test_path_ending_in_the_user_folder_matches_the_original_user(self):
-        # normalize_path rewrites "C:\Users\Default User" to "C:\Users\username";
-        # with no backslash after the user, the name runs to the end of the path.
-        source = r"2026-07-20 12:10 - 2026-07-20 12:10 - 000000000 _SHDL C:\Users\Default User"
-        result = find_value_position(r"C:\Users\username", source, field_name="filepath")
-        self.assertIsNotNone(result)
-        start, end = result
-        self.assertEqual(source[start:end], r"C:\Users\Default User")
-
-    def test_path_ending_in_the_user_folder_stops_before_frst_details(self):
-        source = r"Task: {9ADF6FEE} - System32\Tasks\X => C:\Users\Tuan [213708 2026-07-07] () [File not signed]"
-        result = find_value_position(r"C:\Users\username", source, field_name="filepath")
-        self.assertIsNotNone(result)
-        start, end = result
-        self.assertEqual(source[start:end], r"C:\Users\Tuan")
-
-    def test_drive_letter_normalization_matches_other_drive(self):
-        # normalize_path forces the drive to C:; original line had D:.
-        source = "FRST line referring to D:\\Tools\\bad.exe"
-        result = find_value_position(
-            r"C:\Tools\bad.exe", source, field_name="filepath"
-        )
-        self.assertIsNotNone(result)
-        start, end = result
-        self.assertEqual(source[start:end], "D:\\Tools\\bad.exe")
-
-    def test_firefox_profile_normalization_matches_actual_profile(self):
-        source = (
-            r"FF Extension at "
-            r"C:\Users\Lucian\AppData\Roaming\Mozilla\Firefox\Profiles\abc123.default-release\extensions"
-        )
-        normalized = (
-            r"C:\Users\username\AppData\Roaming\Mozilla\Firefox\Profiles\profile\extensions"
-        )
-        result = find_value_position(normalized, source, field_name="filepath")
-        self.assertIsNotNone(result)
-        start, end = result
-        self.assertEqual(
-            source[start:end],
-            r"C:\Users\Lucian\AppData\Roaming\Mozilla\Firefox\Profiles\abc123.default-release\extensions",
-        )
-
-    def test_chromium_profile_normalization_matches_numbered_profile(self):
-        source = (
-            r"CHR Extension: (McAfee WebAdvisor) - "
-            r"C:\Users\jsnip\AppData\Local\Google\Chrome\User Data\Profile 2\Extensions\fheoggkfdfchfphceeifdbepaooicaho"
-        )
-        normalized = (
-            r"c:\users\username\appdata\local\google\chrome\user data\profile\extensions\fheoggkfdfchfphceeifdbepaooicaho"
-        )
-        result = find_value_position(normalized, source, field_name="filepath")
-        self.assertIsNotNone(result)
-        start, end = result
-        self.assertEqual(
-            source[start:end],
-            r"C:\Users\jsnip\AppData\Local\Google\Chrome\User Data\Profile 2\Extensions\fheoggkfdfchfphceeifdbepaooicaho",
-        )
-
-    def test_chromium_profile_normalization_matches_default_profile(self):
-        source = (
-            r"CHR Extension: (X) - "
-            r"C:\Users\jsnip\AppData\Local\Google\Chrome\User Data\Default\Extensions\fheoggkfdfchfphceeifdbepaooicaho"
-        )
-        normalized = (
-            r"c:\users\username\appdata\local\google\chrome\user data\profile\extensions\fheoggkfdfchfphceeifdbepaooicaho"
-        )
-        result = find_value_position(normalized, source, field_name="filepath")
-        self.assertIsNotNone(result)
-        start, end = result
-        self.assertEqual(
-            source[start:end],
-            r"C:\Users\jsnip\AppData\Local\Google\Chrome\User Data\Default\Extensions\fheoggkfdfchfphceeifdbepaooicaho",
-        )
-
-    def test_chromium_profile_normalization_matches_edge(self):
-        source = r"Edge Extension: (X) - C:\Users\jsnip\AppData\Local\Microsoft\Edge\User Data\Profile 1\Extensions\abc"
-        normalized = r"c:\users\username\appdata\local\microsoft\edge\user data\profile\extensions\abc"
-        result = find_value_position(normalized, source, field_name="filepath")
-        self.assertIsNotNone(result)
-        start, end = result
-        self.assertEqual(
-            source[start:end],
-            r"C:\Users\jsnip\AppData\Local\Microsoft\Edge\User Data\Profile 1\Extensions\abc",
-        )
-
-    def test_chromium_profile_normalization_matches_brave(self):
-        source = r"BRA Extension: (X) - C:\Users\jsnip\AppData\Local\BraveSoftware\Brave-Browser\User Data\Default\Extensions\abc"
-        normalized = r"c:\users\username\appdata\local\bravesoftware\brave-browser\user data\profile\extensions\abc"
-        result = find_value_position(normalized, source, field_name="filepath")
-        self.assertIsNotNone(result)
-        start, end = result
-        self.assertEqual(
-            source[start:end],
-            r"C:\Users\jsnip\AppData\Local\BraveSoftware\Brave-Browser\User Data\Default\Extensions\abc",
-        )
-
-    def test_chromium_profile_normalization_matches_vivaldi(self):
-        source = r"VIV Extension: (X) - C:\Users\Sammy\AppData\Local\Vivaldi\User Data\Default\Extensions\abc"
-        normalized = r"c:\users\username\appdata\local\vivaldi\user data\profile\extensions\abc"
-        result = find_value_position(normalized, source, field_name="filepath")
-        self.assertIsNotNone(result)
-        start, end = result
-        self.assertEqual(
-            source[start:end],
-            r"C:\Users\Sammy\AppData\Local\Vivaldi\User Data\Default\Extensions\abc",
-        )
-
-    def test_non_path_field_does_not_use_fuzzy_fallback(self):
-        # `name` shouldn't be treated as a path; if literal misses, return None.
-        source = "Some line with username Lucian on it"
-        # Stored normalized value is "username" — literal match would succeed,
-        # so use a value that doesn't appear at all but resembles a path.
-        self.assertIsNone(
-            find_value_position(r"C:\Users\username\Raxec", source, field_name="name")
-        )
+    def test_returns_none(self):
+        for name, value, source, field_name in self.NONE_CASES:
+            with self.subTest(name):
+                self.assertIsNone(find_value_position(value, source, field_name=field_name))
 
     def test_filename_field_also_uses_fuzzy_fallback(self):
         # `filename` is also a path-bearing field per the helper's contract.
@@ -191,47 +151,46 @@ class FindValuePositionDenormalizedTests(TestCase):
         self.assertIsNotNone(result)
 
 
-class DenormalizePathPatternTests(TestCase):
+class DenormalizePathPatternTests(SimpleTestCase):
     def test_returns_none_for_empty_input(self):
         self.assertIsNone(_denormalize_path_pattern(""))
         self.assertIsNone(_denormalize_path_pattern(None))
 
-    def test_pattern_matches_user_substitution(self):
-        import re
-        pattern = _denormalize_path_pattern(r"C:\Users\username\Raxec")
-        self.assertIsNotNone(pattern)
-        self.assertIsNotNone(re.search(pattern, r"C:\Users\Lucian\Raxec", re.IGNORECASE))
-
-    def test_pattern_matches_any_drive_letter(self):
-        import re
-        pattern = _denormalize_path_pattern(r"C:\Tools\bad.exe")
-        self.assertIsNotNone(re.search(pattern, r"D:\Tools\bad.exe", re.IGNORECASE))
-        self.assertIsNotNone(re.search(pattern, r"E:\Tools\bad.exe", re.IGNORECASE))
-
-    def test_pattern_does_not_overmatch(self):
-        import re
-        pattern = _denormalize_path_pattern(r"C:\Users\username\Raxec")
-        # Any user, but the trailing component must still match literally.
-        self.assertIsNone(re.search(pattern, r"C:\Users\Lucian\Different", re.IGNORECASE))
-
-    def test_pattern_matches_chromium_profile_variants(self):
-        import re
-        pattern = _denormalize_path_pattern(
-            r"c:\users\username\appdata\local\google\chrome\user data\profile\extensions\abc"
+    # (old test name, normalized value, original text the pattern must find)
+    MATCH_CASES = [
+        ('pattern_matches_user_substitution', r"C:\Users\username\Raxec", r"C:\Users\Lucian\Raxec"),
+        ('pattern_matches_any_drive_letter', r"C:\Tools\bad.exe", r"D:\Tools\bad.exe"),
+        ('pattern_matches_any_drive_letter', r"C:\Tools\bad.exe", r"E:\Tools\bad.exe"),
+    ] + [
+        (
+            'pattern_matches_chromium_profile_variants',
+            r"c:\users\username\appdata\local\google\chrome\user data\profile\extensions\abc",
+            original,
         )
         for original in (
             r"C:\Users\jsnip\AppData\Local\Google\Chrome\User Data\Default\Extensions\abc",
             r"C:\Users\jsnip\AppData\Local\Google\Chrome\User Data\Profile 2\Extensions\abc",
             r"C:\Users\jsnip\AppData\Local\Google\Chrome\User Data\Profile 17\Extensions\abc",
             r"C:\Users\jsnip\AppData\Local\Google\Chrome\User Data\Guest Profile\Extensions\abc",
-        ):
-            self.assertIsNotNone(
-                re.search(pattern, original, re.IGNORECASE),
-                f"pattern should match {original!r}",
-            )
+        )
+    ]
 
+    def test_pattern_matches_original(self):
+        for name, normalized, original in self.MATCH_CASES:
+            with self.subTest(name, original=original):
+                pattern = _denormalize_path_pattern(normalized)
+                self.assertIsNotNone(pattern)
+                self.assertIsNotNone(
+                    re.search(pattern, original, re.IGNORECASE),
+                    f"pattern should match {original!r}",
+                )
 
-class ExtractorRegistryTests(TestCase):
+    def test_pattern_does_not_overmatch(self):
+        pattern = _denormalize_path_pattern(r"C:\Users\username\Raxec")
+        # Any user, but the trailing component must still match literally.
+        self.assertIsNone(re.search(pattern, r"C:\Users\Lucian\Different", re.IGNORECASE))
+
+class ExtractorRegistryTests(SimpleTestCase):
     """Guard against accidentally dropping an extractor from the registry tables
     or wiring up a path-eligible extractor that yields no filepath."""
 

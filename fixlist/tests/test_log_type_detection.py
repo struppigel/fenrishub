@@ -9,128 +9,125 @@ from fixlist.models import LogTypeDetectionRule, UploadedLog, detect_log_type
 class BuiltinSeedDetectionTests(TestCase):
     """Verifies the migration's seeded built-in rules match real samples."""
 
-    def test_english_frst_and_addition(self):
-        self.assertEqual(detect_log_type('Scan result of Farbar Recovery Scan Tool\n...'), 'FRST')
-        self.assertEqual(detect_log_type('Additional scan result of Farbar Recovery Scan Tool\n...'), 'Addition')
-
-    def test_composite_frst_and_addition(self):
-        content = (
+    # (old test name, content, expected log type)
+    CASES = [
+        ('english_frst_and_addition', 'Scan result of Farbar Recovery Scan Tool\n...', 'FRST'),
+        ('english_frst_and_addition', 'Additional scan result of Farbar Recovery Scan Tool\n...', 'Addition'),
+        (
+            'composite_frst_and_addition',
             'Scan result of Farbar Recovery Scan Tool\nfirst part\n'
-            'Additional scan result of Farbar Recovery Scan Tool\nsecond part'
-        )
-        self.assertEqual(detect_log_type(content), 'FRST&Addition')
-
-    def test_fixlog(self):
-        self.assertEqual(detect_log_type('Fix result of Farbar Recovery Scan Tool\nfoo'), 'Fixlog')
-
-    def test_german_frst(self):
-        content = (
+            'Additional scan result of Farbar Recovery Scan Tool\nsecond part',
+            'FRST&Addition',
+        ),
+        ('fixlog', 'Fix result of Farbar Recovery Scan Tool\nfoo', 'Fixlog'),
+        (
+            'german_frst',
             'Untersuchungsergebnis von Farbar Recovery Scan Tool (FRST) (x64) Version: 28-04-2026\n'
-            'durchgeführt von Ryuuga (Administrator) auf DESKTOP-QBABUGT\n'
-        )
-        self.assertEqual(detect_log_type(content), 'FRST')
-
-    def test_german_addition(self):
-        content = 'Zusätzliches Untersuchungsergebnis von Farbar Recovery Scan Tool (x64) Version: 28-04-2026\n'
-        self.assertEqual(detect_log_type(content), 'Addition')
-
-    def test_spanish_frst(self):
-        content = 'Resultado del análisis realizado por Farbar Recovery Scan Tool (FRST) (x64) Versión: 28-04-2026\n'
-        self.assertEqual(detect_log_type(content), 'FRST')
-
-    def test_spanish_addition(self):
-        content = 'Resultados del Análisis Adicional de Farbar Recovery Scan Tool (x64) Versión: 28-04-2026\n'
-        self.assertEqual(detect_log_type(content), 'Addition')
-
-    def test_french_frst(self):
-        content = "Résultats d'analyse de  Farbar Recovery Scan Tool (FRST) (x64) Version: 14-05-2026\n"
-        self.assertEqual(detect_log_type(content), 'FRST')
-
-    def test_french_addition(self):
-        content = "Résultats de l'Analyse supplémentaire de Farbar Recovery Scan Tool (x64) Version: 14-05-2026\n"
-        self.assertEqual(detect_log_type(content), 'Addition')
-
-    def test_polish_frst(self):
-        content = 'Rezultaty skanowania Farbar Recovery Scan Tool (FRST) (x64) Wersja: 28-04-2026\n'
-        self.assertEqual(detect_log_type(content), 'FRST')
-
-    def test_polish_addition(self):
-        content = 'Rezultaty skanu uzupełniającego Farbar Recovery Scan Tool (x64) Wersja: 28-04-2026\n'
-        self.assertEqual(detect_log_type(content), 'Addition')
-
-    def test_dutch_frst(self):
-        content = 'Scanresultaten van Farbar Recovery Scan Tool (FRST) (x64) Versie: 15-05-2026\n'
-        self.assertEqual(detect_log_type(content), 'FRST')
-
-    def test_dutch_addition(self):
-        content = 'Extra scanresultaten van Farbar Recovery Scan Tool (x64) Versie: 15-05-2026\n'
-        self.assertEqual(detect_log_type(content), 'Addition')
-
-    def test_portuguese_frst(self):
-        content = 'Resultado do análise da Farbar Recovery Scan Tool (FRST) (x64) Versão: 28-04-2026\n'
-        self.assertEqual(detect_log_type(content), 'FRST')
-
-    def test_portuguese_addition(self):
-        content = 'Resultado da análise adicional Farbar Recovery Scan Tool (x64) Versão: 28-04-2026\n'
-        self.assertEqual(detect_log_type(content), 'Addition')
-
-    def test_chinese_frst(self):
-        content = '关于...的扫描结果 Farbar Recovery Scan Tool (FRST) (x64) 版本: 28-04-2026\n'
-        self.assertEqual(detect_log_type(content), 'FRST')
-
-    def test_chinese_addition(self):
-        content = '额外的扫描结果 Farbar Recovery Scan Tool (x64) 版本: 28-04-2026\n'
-        self.assertEqual(detect_log_type(content), 'Addition')
-
-    def test_russian_frst(self):
-        content = 'Результат сканирования Farbar Recovery Scan Tool (FRST) (x64) Версия: 28-04-2026\n'
-        self.assertEqual(detect_log_type(content), 'FRST')
-
-    def test_frst_shortcut(self):
-        content = 'Users shortcut scan result (x64) Version: 16-05-2026\nRan by Wes\n'
-        self.assertEqual(detect_log_type(content), 'Shortcut')
-
-    def test_hitmanpro(self):
-        content = (
+            'durchgeführt von Ryuuga (Administrator) auf DESKTOP-QBABUGT\n',
+            'FRST',
+        ),
+        (
+            'german_addition',
+            'Zusätzliches Untersuchungsergebnis von Farbar Recovery Scan Tool (x64) Version: 28-04-2026\n',
+            'Addition',
+        ),
+        (
+            'spanish_frst',
+            'Resultado del análisis realizado por Farbar Recovery Scan Tool (FRST) (x64) Versión: 28-04-2026\n',
+            'FRST',
+        ),
+        (
+            'spanish_addition',
+            'Resultados del Análisis Adicional de Farbar Recovery Scan Tool (x64) Versión: 28-04-2026\n',
+            'Addition',
+        ),
+        (
+            'french_frst',
+            "Résultats d'analyse de  Farbar Recovery Scan Tool (FRST) (x64) Version: 14-05-2026\n",
+            'FRST',
+        ),
+        (
+            'french_addition',
+            "Résultats de l'Analyse supplémentaire de Farbar Recovery Scan Tool (x64) Version: 14-05-2026\n",
+            'Addition',
+        ),
+        (
+            'polish_frst',
+            'Rezultaty skanowania Farbar Recovery Scan Tool (FRST) (x64) Wersja: 28-04-2026\n',
+            'FRST',
+        ),
+        (
+            'polish_addition',
+            'Rezultaty skanu uzupełniającego Farbar Recovery Scan Tool (x64) Wersja: 28-04-2026\n',
+            'Addition',
+        ),
+        (
+            'dutch_frst',
+            'Scanresultaten van Farbar Recovery Scan Tool (FRST) (x64) Versie: 15-05-2026\n',
+            'FRST',
+        ),
+        (
+            'dutch_addition',
+            'Extra scanresultaten van Farbar Recovery Scan Tool (x64) Versie: 15-05-2026\n',
+            'Addition',
+        ),
+        (
+            'portuguese_frst',
+            'Resultado do análise da Farbar Recovery Scan Tool (FRST) (x64) Versão: 28-04-2026\n',
+            'FRST',
+        ),
+        (
+            'portuguese_addition',
+            'Resultado da análise adicional Farbar Recovery Scan Tool (x64) Versão: 28-04-2026\n',
+            'Addition',
+        ),
+        ('chinese_frst', '关于...的扫描结果 Farbar Recovery Scan Tool (FRST) (x64) 版本: 28-04-2026\n', 'FRST'),
+        ('chinese_addition', '额外的扫描结果 Farbar Recovery Scan Tool (x64) 版本: 28-04-2026\n', 'Addition'),
+        (
+            'russian_frst',
+            'Результат сканирования Farbar Recovery Scan Tool (FRST) (x64) Версия: 28-04-2026\n',
+            'FRST',
+        ),
+        ('frst_shortcut', 'Users shortcut scan result (x64) Version: 16-05-2026\nRan by Wes\n', 'Shortcut'),
+        (
+            'hitmanpro',
             '[code]\nHitmanPro 3.8.50.346\nwww.hitmanpro.com\n\n'
-            '   Computer name . . . . : LAPTOP\n'
-        )
-        self.assertEqual(detect_log_type(content), 'HitmanPro')
-
-    def test_adwcleaner(self):
-        content = (
+            '   Computer name . . . . : LAPTOP\n',
+            'HitmanPro',
+        ),
+        (
+            'adwcleaner',
             '# -------------------------------\n'
             '# Malwarebytes AdwCleaner 8.5.0.595\n'
-            '# -------------------------------\n'
-        )
-        self.assertEqual(detect_log_type(content), 'AdwCleaner')
-
-    def test_emsisoft(self):
-        content = 'Emsisoft Emergency Kit - Version 2025.7\nLast update: N/A\n'
-        self.assertEqual(detect_log_type(content), 'Emsisoft')
-
-    def test_malwarebytes_threat_scan(self):
-        content = (
+            '# -------------------------------\n',
+            'AdwCleaner',
+        ),
+        ('emsisoft', 'Emsisoft Emergency Kit - Version 2025.7\nLast update: N/A\n', 'Emsisoft'),
+        (
+            'malwarebytes_threat_scan',
             'Malwarebytes\nwww.malwarebytes.com\n\n'
-            '-Log Details-\nScan Date: 5/12/2026\n'
-        )
-        self.assertEqual(detect_log_type(content), 'Malwarebytes')
-
-    def test_eset_english(self):
-        content = (
+            '-Log Details-\nScan Date: 5/12/2026\n',
+            'Malwarebytes',
+        ),
+        (
+            'eset_english',
             '5/15/2026 11:20:04 AM\n'
             'Scanned files: 1351708\n'
             'Detected files: 9\n'
             'Cleaned files: 9\n'
             'Total scan time 01:30:29\n'
-            'Scan status: Finished\n'
-        )
-        self.assertEqual(detect_log_type(content), 'ESET')
+            'Scan status: Finished\n',
+            'ESET',
+        ),
+        ('unknown_for_random_paste', 'https://paste.centos.org/view/3f94ab3e', 'Unknown'),
+        ('unknown_for_random_paste', 'lealalaa', 'Unknown'),
+        ('unknown_for_random_paste', '', 'Unknown'),
+    ]
 
-    def test_unknown_for_random_paste(self):
-        self.assertEqual(detect_log_type('https://paste.centos.org/view/3f94ab3e'), 'Unknown')
-        self.assertEqual(detect_log_type('lealalaa'), 'Unknown')
-        self.assertEqual(detect_log_type(''), 'Unknown')
+    def test_seeded_rules_detect_samples(self):
+        for name, content, expected in self.CASES:
+            with self.subTest(name, content=content[:50]):
+                self.assertEqual(detect_log_type(content), expected)
 
 
 class CustomRuleDetectionTests(TestCase):

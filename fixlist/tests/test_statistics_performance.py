@@ -150,8 +150,3 @@ class TabTests(TestCase):
         self.assertEqual([row['upload_id'] for row in slowest], [live.upload_id, trashed.upload_id, 'gone-log'])
         self.assertEqual([bool(row['url']) for row in slowest], [True, False, False])
         self.assertContains(response, reverse('view_uploaded_log', args=[live.upload_id]))
-
-    def test_tag_choices_ride_along(self):
-        response = self.get(tag_category='3', tags=['5'])
-        self.assertIn(('tag_category', '3'), response.context['carry_params'])
-        self.assertIn(('tags', 5), response.context['carry_params'])

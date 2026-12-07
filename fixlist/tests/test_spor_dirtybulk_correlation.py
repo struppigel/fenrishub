@@ -12,7 +12,7 @@ from unittest import mock
 from django.test import SimpleTestCase, TestCase
 from django.urls import reverse
 
-from .. import centralbox, spor_log
+from .. import centralbox
 from ..correlation_keys import is_host_program, is_windows_binary
 from ..correlations.entries import evidence_severity
 from ..correlations.spor_self import self_links
@@ -132,8 +132,8 @@ class WindowsBinaryTests(SimpleTestCase):
 
 
 class FlagTests(SimpleTestCase):
-    def test_disguised_pe_is_a_strong_flag(self):
-        self.assertEqual(spor_log.flag_tier('!disguised-pe'), 'strong')
+    def test_disguised_pe_alone_rates_w(self):
+        # flag_tier('!disguised-pe') == 'strong' is a row of test_spor_v4.FlagTierTests.TIERS.
         self.assertEqual(evidence_severity(['!disguised-pe'], ''), 'w')
 
 

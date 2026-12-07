@@ -1,4 +1,6 @@
+from django.core.cache import cache
 from django.core.files.uploadedfile import SimpleUploadedFile
+from django.db import transaction
 from django.test import TestCase
 from django.test import override_settings
 from django.urls import reverse
@@ -175,38 +177,38 @@ class UploadedLogUploadsViewTests(UploadedLogSharedSetupMixin, TestCase):
         self.assertEqual(uploaded.total_line_count, 2)
         self.assertEqual(uploaded.count_unknown, 0)  # Unknown type logs are not analyzed
 
-    def test_upload_with_special_chars_in_username_succeeds(self):
-        response = self.client.post(
-            reverse('upload_log'),
-            {
-                'forum_username': 'Some.User Name!',
-                'log_file': SimpleUploadedFile('a.txt', b'data', content_type='text/plain'),
-            },
-        )
-        self.assertEqual(response.status_code, 302)
-        self.assertTrue(UploadedLog.objects.filter(forum_username='Some.User Name!').exists())
+    def test_upload_forum_username_validation(self):
+        # (old test name, forum username, accepted?) - accepted redirects and saves the log,
+        # rejected re-renders the form with an error and saves nothing.
+        rows = [
+            ('upload_with_special_chars_in_username_succeeds', 'Some.User Name!', True),
+            ('upload_with_single_char_username_succeeds', 'x', True),
+            ('upload_with_hyphenated_username_succeeds', 'Dazzling-Substance57', True),
+            ('upload_with_too_long_username_shows_form_error', 'a' * 101, False),
+            ('upload_with_empty_username_shows_form_error', '', False),
+        ]
+        for name, forum_username, accepted in rows:
+            # A rolled-back savepoint, a fresh cache and a fresh client per row: no upload or
+            # session of one row is seen by the next.
+            with self.subTest(name), transaction.atomic():
+                cache.clear()
+                self.client = self.client_class()
 
-    def test_upload_with_single_char_username_succeeds(self):
-        response = self.client.post(
-            reverse('upload_log'),
-            {
-                'forum_username': 'x',
-                'log_file': SimpleUploadedFile('a.txt', b'data', content_type='text/plain'),
-            },
-        )
-        self.assertEqual(response.status_code, 302)
-        self.assertTrue(UploadedLog.objects.filter(forum_username='x').exists())
+                response = self.client.post(
+                    reverse('upload_log'),
+                    {
+                        'forum_username': forum_username,
+                        'log_file': SimpleUploadedFile('a.txt', b'data', content_type='text/plain'),
+                    },
+                )
 
-    def test_upload_with_hyphenated_username_succeeds(self):
-        response = self.client.post(
-            reverse('upload_log'),
-            {
-                'forum_username': 'Dazzling-Substance57',
-                'log_file': SimpleUploadedFile('a.txt', b'data', content_type='text/plain'),
-            },
-        )
-        self.assertEqual(response.status_code, 302)
-        self.assertTrue(UploadedLog.objects.filter(forum_username='Dazzling-Substance57').exists())
+                if accepted:
+                    self.assertEqual(response.status_code, 302)
+                    self.assertTrue(UploadedLog.objects.filter(forum_username=forum_username).exists())
+                else:
+                    self.assertEqual(response.status_code, 200)
+                    self.assertEqual(UploadedLog.objects.count(), 0)
+                transaction.set_rollback(True)
 
     def test_upload_to_helper_url_assigns_recipient_channel(self):
         response = self.client.post(
@@ -246,28 +248,6 @@ class UploadedLogUploadsViewTests(UploadedLogSharedSetupMixin, TestCase):
 
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, 'Upload was saved to the general channel')
-
-    def test_upload_with_too_long_username_shows_form_error(self):
-        response = self.client.post(
-            reverse('upload_log'),
-            {
-                'forum_username': 'a' * 101,
-                'log_file': SimpleUploadedFile('a.txt', b'data', content_type='text/plain'),
-            },
-        )
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(UploadedLog.objects.count(), 0)
-
-    def test_upload_with_empty_username_shows_form_error(self):
-        response = self.client.post(
-            reverse('upload_log'),
-            {
-                'forum_username': '',
-                'log_file': SimpleUploadedFile('a.txt', b'data', content_type='text/plain'),
-            },
-        )
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(UploadedLog.objects.count(), 0)
 
     def test_upload_log_view_rejects_unsupported_extension(self):
         response = self.client.post(

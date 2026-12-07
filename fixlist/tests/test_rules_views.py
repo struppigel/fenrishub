@@ -1,7 +1,11 @@
+from contextlib import contextmanager
+
 from django.contrib.auth.models import User
+from django.db import transaction
 from django.test import TestCase
 from django.urls import reverse
 
+from ..analyzer import invalidate_rule_buckets_cache
 from ..models import ClassificationRule, RuleTag
 
 
@@ -10,6 +14,18 @@ class RulesViewTests(TestCase):
         self.user = User.objects.create_user(username="alice", password="password123")
         self.other = User.objects.create_user(username="bob", password="password123")
         self.client.login(username="alice", password="password123")
+
+    @contextmanager
+    def _isolated_row(self, name):
+        """A subTest whose database changes are rolled back before the next row.
+
+        The rollback also restores rules_version, so the in-process rule buckets
+        loaded by an earlier row would still look current: drop them first.
+        """
+        with self.subTest(name), transaction.atomic():
+            invalidate_rule_buckets_cache()
+            yield
+            transaction.set_rollback(True)
 
     def test_rules_page_requires_login(self):
         self.client.logout()
@@ -150,58 +166,35 @@ class RulesViewTests(TestCase):
         self.assertEqual(rule.description, "new desc")
         self.assertTrue(rule.is_enabled)
 
-    def test_create_substring_rule_with_color_whole_line(self):
-        self.client.post(
-            reverse("rules"),
-            {
-                "action": "create",
-                "status": ClassificationRule.STATUS_MALWARE,
-                "match_type": ClassificationRule.MATCH_SUBSTRING,
-                "source_text": "evil",
-                "color_whole_line": "on",
-            },
-        )
-        self.assertTrue(ClassificationRule.objects.get(source_text="evil").color_whole_line)
-
-    def test_create_file_path_rule_with_color_whole_line(self):
-        self.client.post(
-            reverse("rules"),
-            {
-                "action": "create",
-                "status": ClassificationRule.STATUS_MALWARE,
-                "match_type": ClassificationRule.MATCH_FILEPATH,
-                "source_text": r"C:\Windows\evil.exe",
-                "color_whole_line": "on",
-            },
-        )
-        self.assertTrue(ClassificationRule.objects.get(source_text=r"C:\Windows\evil.exe").color_whole_line)
-
-    def test_create_exact_rule_drops_color_whole_line(self):
-        # Exact rules always colour the whole line, so the flag means nothing there.
-        self.client.post(
-            reverse("rules"),
-            {
-                "action": "create",
-                "status": ClassificationRule.STATUS_MALWARE,
-                "match_type": ClassificationRule.MATCH_EXACT,
-                "source_text": "evil",
-                "color_whole_line": "on",
-            },
-        )
-        self.assertFalse(ClassificationRule.objects.get(source_text="evil").color_whole_line)
-
-    def test_create_regex_rule_keeps_color_whole_line(self):
-        self.client.post(
-            reverse("rules"),
-            {
-                "action": "create",
-                "status": ClassificationRule.STATUS_MALWARE,
-                "match_type": ClassificationRule.MATCH_REGEX,
-                "source_text": "evil",
-                "color_whole_line": "on",
-            },
-        )
-        self.assertTrue(ClassificationRule.objects.get(source_text="evil").color_whole_line)
+    def test_create_rule_color_whole_line_per_match_type(self):
+        # (old test name, match type, source text, color_whole_line stored)
+        cases = [
+            ("test_create_substring_rule_with_color_whole_line",
+             ClassificationRule.MATCH_SUBSTRING, "evil", True),
+            ("test_create_file_path_rule_with_color_whole_line",
+             ClassificationRule.MATCH_FILEPATH, r"C:\Windows\evil.exe", True),
+            # Exact rules always colour the whole line, so the flag means nothing there.
+            ("test_create_exact_rule_drops_color_whole_line",
+             ClassificationRule.MATCH_EXACT, "evil", False),
+            ("test_create_regex_rule_keeps_color_whole_line",
+             ClassificationRule.MATCH_REGEX, "evil", True),
+        ]
+        for name, match_type, source_text, expected in cases:
+            with self._isolated_row(name):
+                self.client.post(
+                    reverse("rules"),
+                    {
+                        "action": "create",
+                        "status": ClassificationRule.STATUS_MALWARE,
+                        "match_type": match_type,
+                        "source_text": source_text,
+                        "color_whole_line": "on",
+                    },
+                )
+                self.assertEqual(
+                    bool(ClassificationRule.objects.get(source_text=source_text).color_whole_line),
+                    expected,
+                )
 
     def test_list_marks_whole_line_regex_rule(self):
         ClassificationRule.objects.create(
@@ -326,29 +319,27 @@ class RulesViewTests(TestCase):
 
     # -- Toggle --
 
-    def test_toggle_disables_enabled_rule(self):
-        rule = ClassificationRule.objects.create(
-            owner=self.user,
-            status=ClassificationRule.STATUS_MALWARE,
-            match_type=ClassificationRule.MATCH_EXACT,
-            source_text="TOGGLE-ME",
-            is_enabled=True,
-        )
-        self.client.post(reverse("rules"), {"action": "toggle", "pk": rule.pk})
-        rule.refresh_from_db()
-        self.assertFalse(rule.is_enabled)
-
-    def test_toggle_enables_disabled_rule(self):
-        rule = ClassificationRule.objects.create(
-            owner=self.user,
-            status=ClassificationRule.STATUS_MALWARE,
-            match_type=ClassificationRule.MATCH_EXACT,
-            source_text="TOGGLE-ME-ON",
-            is_enabled=False,
-        )
-        self.client.post(reverse("rules"), {"action": "toggle", "pk": rule.pk})
-        rule.refresh_from_db()
-        self.assertTrue(rule.is_enabled)
+    def test_toggle_flips_is_enabled(self):
+        # (old test name, source text, is_enabled before the toggle)
+        cases = [
+            ("test_toggle_disables_enabled_rule", "TOGGLE-ME", True),
+            ("test_toggle_enables_disabled_rule", "TOGGLE-ME-ON", False),
+        ]
+        for name, source_text, enabled_before in cases:
+            with self._isolated_row(name):
+                rule = ClassificationRule.objects.create(
+                    owner=self.user,
+                    status=ClassificationRule.STATUS_MALWARE,
+                    match_type=ClassificationRule.MATCH_EXACT,
+                    source_text=source_text,
+                    is_enabled=enabled_before,
+                )
+                self.client.post(reverse("rules"), {"action": "toggle", "pk": rule.pk})
+                rule.refresh_from_db()
+                if enabled_before:
+                    self.assertFalse(rule.is_enabled)
+                else:
+                    self.assertTrue(rule.is_enabled)
 
     def test_cannot_toggle_other_users_rule(self):
         rule = ClassificationRule.objects.create(
@@ -368,38 +359,29 @@ class RulesViewTests(TestCase):
 
     # -- Filtering --
 
-    def test_filter_own_shows_only_own_rules(self):
-        ClassificationRule.objects.create(
-            owner=self.user, status="B", match_type="exact", source_text="ALICE-RULE"
-        )
-        ClassificationRule.objects.create(
-            owner=self.other, status="B", match_type="exact", source_text="BOB-RULE"
-        )
-        response = self.client.get(reverse("rules") + "?filter=own")
-        self.assertContains(response, "ALICE-RULE")
-        self.assertNotContains(response, "BOB-RULE")
-
-    def test_filter_others_shows_only_other_rules(self):
-        ClassificationRule.objects.create(
-            owner=self.user, status="B", match_type="exact", source_text="ALICE-RULE2"
-        )
-        ClassificationRule.objects.create(
-            owner=self.other, status="B", match_type="exact", source_text="BOB-RULE2"
-        )
-        response = self.client.get(reverse("rules") + "?filter=others")
-        self.assertNotContains(response, "ALICE-RULE2")
-        self.assertContains(response, "BOB-RULE2")
-
-    def test_filter_all_shows_both(self):
-        ClassificationRule.objects.create(
-            owner=self.user, status="B", match_type="exact", source_text="ALICE-ALL"
-        )
-        ClassificationRule.objects.create(
-            owner=self.other, status="B", match_type="exact", source_text="BOB-ALL"
-        )
-        response = self.client.get(reverse("rules") + "?filter=all")
-        self.assertContains(response, "ALICE-ALL")
-        self.assertContains(response, "BOB-ALL")
+    def test_filter_by_owner(self):
+        # (old test name, alice's rule, bob's rule, filter, shown, not shown)
+        cases = [
+            ("test_filter_own_shows_only_own_rules", "ALICE-RULE", "BOB-RULE", "own",
+             ["ALICE-RULE"], ["BOB-RULE"]),
+            ("test_filter_others_shows_only_other_rules", "ALICE-RULE2", "BOB-RULE2", "others",
+             ["BOB-RULE2"], ["ALICE-RULE2"]),
+            ("test_filter_all_shows_both", "ALICE-ALL", "BOB-ALL", "all",
+             ["ALICE-ALL", "BOB-ALL"], []),
+        ]
+        for name, alice_text, bob_text, filter_value, shown, hidden in cases:
+            with self._isolated_row(name):
+                ClassificationRule.objects.create(
+                    owner=self.user, status="B", match_type="exact", source_text=alice_text
+                )
+                ClassificationRule.objects.create(
+                    owner=self.other, status="B", match_type="exact", source_text=bob_text
+                )
+                response = self.client.get(reverse("rules") + f"?filter={filter_value}")
+                for text in shown:
+                    self.assertContains(response, text)
+                for text in hidden:
+                    self.assertNotContains(response, text)
 
     def test_filter_by_status(self):
         ClassificationRule.objects.create(
@@ -807,41 +789,38 @@ class RulesViewTests(TestCase):
 
     # -- Match by line --
 
-    def test_match_by_line_exact(self):
-        ClassificationRule.objects.create(
-            owner=self.user, status="B", match_type="exact", source_text="EVIL-PROCESS.EXE"
-        )
-        ClassificationRule.objects.create(
-            owner=self.user, status="C", match_type="exact", source_text="GOOD-PROCESS.EXE"
-        )
-        response = self.client.get(
-            reverse("rules") + "?filter=all&q=EVIL-PROCESS.EXE&search_mode=line"
-        )
-        self.assertContains(response, "EVIL-PROCESS.EXE")
-        self.assertNotContains(response, "GOOD-PROCESS.EXE")
-
-    def test_match_by_line_substring(self):
-        ClassificationRule.objects.create(
-            owner=self.user, status="B", match_type="substring", source_text="malware-sig"
-        )
-        ClassificationRule.objects.create(
-            owner=self.user, status="C", match_type="exact", source_text="UNRELATED-LINE"
-        )
-        response = self.client.get(
-            reverse("rules") + "?filter=all&q=this-line-has-malware-sig-inside&search_mode=line"
-        )
-        self.assertContains(response, "malware-sig")
-        self.assertNotContains(response, "UNRELATED-LINE")
-
-    def test_match_by_line_no_match(self):
-        ClassificationRule.objects.create(
-            owner=self.user, status="B", match_type="exact", source_text="SOME-RULE"
-        )
-        response = self.client.get(
-            reverse("rules") + "?filter=all&q=COMPLETELY-DIFFERENT&search_mode=line"
-        )
-        self.assertNotContains(response, "SOME-RULE")
-        self.assertContains(response, "no rules found")
+    def test_match_by_line(self):
+        # (old test name, alice's rules as (status, match type, source text), line,
+        #  source texts of the rules listed for it, not shown)
+        # The line is echoed in the search box, so a listed rule's text found in the page
+        # proves nothing: the listed rules are read from the page's context.
+        cases = [
+            ("test_match_by_line_exact",
+             [("B", "exact", "EVIL-PROCESS.EXE"), ("C", "exact", "GOOD-PROCESS.EXE")],
+             "EVIL-PROCESS.EXE", ["EVIL-PROCESS.EXE"], ["GOOD-PROCESS.EXE"]),
+            ("test_match_by_line_substring",
+             [("B", "substring", "malware-sig"), ("C", "exact", "UNRELATED-LINE")],
+             "this-line-has-malware-sig-inside", ["malware-sig"], ["UNRELATED-LINE"]),
+            ("test_match_by_line_no_match",
+             [("B", "exact", "SOME-RULE")],
+             "COMPLETELY-DIFFERENT", [], ["SOME-RULE"]),
+        ]
+        for name, rules, line, listed, hidden in cases:
+            with self._isolated_row(name):
+                for status, match_type, source_text in rules:
+                    ClassificationRule.objects.create(
+                        owner=self.user, status=status, match_type=match_type, source_text=source_text
+                    )
+                response = self.client.get(
+                    reverse("rules") + f"?filter=all&q={line}&search_mode=line"
+                )
+                self.assertEqual(
+                    [rule.source_text for rule in response.context["page_obj"].object_list], listed,
+                )
+                if not listed:
+                    self.assertContains(response, "no rules found")
+                for text in hidden:
+                    self.assertNotContains(response, text)
 
     def test_match_by_line_respects_owner_filter(self):
         ClassificationRule.objects.create(
@@ -925,17 +904,15 @@ class RulesViewTests(TestCase):
 
     # -- Add rule link visible on all tabs --
 
-    def test_add_rule_link_visible_on_own_tab(self):
-        response = self.client.get(reverse("rules") + "?filter=own")
-        self.assertContains(response, reverse("add_rule"))
-
-    def test_add_rule_link_visible_on_others_tab(self):
-        response = self.client.get(reverse("rules") + "?filter=others")
-        self.assertContains(response, reverse("add_rule"))
-
-    def test_add_rule_link_visible_on_all_tab(self):
-        response = self.client.get(reverse("rules") + "?filter=all")
-        self.assertContains(response, reverse("add_rule"))
+    def test_add_rule_link_visible_on_every_tab(self):
+        for name, filter_value in [
+            ("test_add_rule_link_visible_on_own_tab", "own"),
+            ("test_add_rule_link_visible_on_others_tab", "others"),
+            ("test_add_rule_link_visible_on_all_tab", "all"),
+        ]:
+            with self.subTest(name):
+                response = self.client.get(reverse("rules") + f"?filter={filter_value}")
+                self.assertContains(response, reverse("add_rule"))
 
     def test_add_fact_link_left_of_add_rule(self):
         html = self.client.get(reverse("rules")).content.decode()

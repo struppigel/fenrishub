@@ -6,7 +6,6 @@ import json
 from datetime import timedelta
 from unittest import mock
 
-from django.core.cache import cache
 from django.test import TestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
@@ -19,7 +18,8 @@ from ..models import (
 from ..rule_sets import SHARED_RULE_SET_KEY
 from ..tagging import found_tags_by_upload
 from ..views.centralbox import page_hash_context
-from .factories import make_uploaded_log, make_user
+from .centralbox_shared import CentralboxLogMixin
+from .factories import make_uploaded_log
 from .test_file_hashes import FIXLOG_FILE_BLOCK, H1
 from .test_log_highlighting import MALWAREBYTES, TROJAN_KILLER
 
@@ -54,14 +54,8 @@ class Md5ExtractionTests(TestCase):
         self.assertEqual(fixlog[H1].md5, '86d48a8d73cd817a3bd55c699311294a')
 
 
-class TrojanKillerMarksTests(TestCase):
-    def setUp(self):
-        cache.clear()
-        centralbox._consecutive_failures = 0
-        self.user = make_user()
-        self.client.force_login(self.user)
-        self.tk = make_uploaded_log('tk-log', log_type='Trojan Killer', content=TROJAN_KILLER, forum_username='nobody')
-        UploadedLogFileHash.rebuild_for(self.tk)
+class TrojanKillerMarksTests(CentralboxLogMixin, TestCase):
+    upload_id, upload_log_type, upload_content, upload_attr = 'tk-log', 'Trojan Killer', TROJAN_KILLER, 'tk'
 
     def pair(self, md5=TK_MD5, sha=MB_SHA):
         """The same file seen in a Malwarebytes log with both hashes."""
@@ -175,16 +169,10 @@ FIXLOG_FOLDER = '\n'.join([
 ])
 
 
-class FixlogFolderMd5Tests(TestCase):
+class FixlogFolderMd5Tests(CentralboxLogMixin, TestCase):
     """Fixlog Folder: blocks list an MD5 per file: checkable by request only."""
 
-    def setUp(self):
-        cache.clear()
-        centralbox._consecutive_failures = 0
-        self.user = make_user()
-        self.client.force_login(self.user)
-        self.fix = make_uploaded_log('fix-folder', log_type='Fixlog', content=FIXLOG_FOLDER, forum_username='nobody')
-        UploadedLogFileHash.rebuild_for(self.fix)
+    upload_id, upload_log_type, upload_content, upload_attr = 'fix-folder', 'Fixlog', FIXLOG_FOLDER, 'fix'
 
     def test_one_md5_row_per_file_inside_the_block(self):
         rows = [row for row in extract_file_hashes('Fixlog', FIXLOG_FOLDER) if row.md5]
@@ -224,17 +212,11 @@ FIXLOG_FILES_IN_DIRECTORY = '\n'.join([
 ])
 
 
-class FixlogFilesInDirectoryMd5Tests(TestCase):
+class FixlogFilesInDirectoryMd5Tests(CentralboxLogMixin, TestCase):
     """FilesInDirectory: blocks list files like Folder: blocks: an MD5 per file, checkable by request."""
 
-    def setUp(self):
-        cache.clear()
-        centralbox._consecutive_failures = 0
-        self.user = make_user()
-        self.client.force_login(self.user)
-        self.fix = make_uploaded_log('fix-files', log_type='Fixlog', content=FIXLOG_FILES_IN_DIRECTORY,
-                                     forum_username='nobody')
-        UploadedLogFileHash.rebuild_for(self.fix)
+    upload_id, upload_log_type, upload_content, upload_attr = (
+        'fix-files', 'Fixlog', FIXLOG_FILES_IN_DIRECTORY, 'fix')
 
     def test_one_md5_row_for_the_listed_file(self):
         rows = [row for row in extract_file_hashes('Fixlog', FIXLOG_FILES_IN_DIRECTORY) if row.md5]

@@ -155,9 +155,37 @@ class RulesTabTests(TestCase):
         window_start = timezone.localdate() - timedelta(days=29)
         self.assertEqual(response.context['start_date'], window_start.isoformat())
 
-    def test_tag_params_ride_along(self):
-        response = self.get(tag_category='5', tags=['3'])
-        self.assertIn(('tags', 3), response.context['carry_params'])
+
+class TagChoicesRideAlongTests(TestCase):
+    """The tabs without tag stats (centralbox, performance, rules) carry the logs tab's tag
+    choices along unchecked, so switching back keeps them. The users tab checks them against
+    the tags it knows: test_statistics_users.UsersTabTests.test_tab_keeps_range_and_tag_choices."""
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.helper = User.objects.create_user(username='helper', password='pw')
+
+    def setUp(self):
+        self.client.force_login(self.helper)
+
+    def test_tag_choices_ride_along(self):
+        # (tab, query, carry_params exactly or None = not checked, carry_params contains, hidden inputs)
+        rows = [
+            ('centralbox', {'tag_category': ''}, [('tag_category', '')], [],
+             ['<input type="hidden" name="tag_category" value="">']),
+            ('performance', {'tag_category': '3', 'tags': ['5']}, None, [('tag_category', '3'), ('tags', 5)], []),
+            ('rules', {'tag_category': '5', 'tags': ['3']}, None, [('tags', 3)], []),
+        ]
+        for tab, query, carry_exactly, carry_contains, hidden_inputs in rows:
+            with self.subTest(tab=tab):
+                response = self.client.get(reverse('statistics'), {'tab': tab, **query})
+
+                if carry_exactly is not None:
+                    self.assertEqual(response.context['carry_params'], carry_exactly)
+                for param in carry_contains:
+                    self.assertIn(param, response.context['carry_params'])
+                for html in hidden_inputs:
+                    self.assertContains(response, html, html=True)
 
 
 class OtherTabsStillRenderTests(TestCase):

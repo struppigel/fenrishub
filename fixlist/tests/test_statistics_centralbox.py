@@ -74,11 +74,6 @@ class TabTests(CentralboxStatsTestCase):
         response = self.get(tab='bogus')
         self.assertEqual(response.context['tab'], 'logs')
 
-    def test_tag_choices_ride_along_on_the_centralbox_tab(self):
-        response = self.get(tag_category='')
-        self.assertEqual(response.context['carry_params'], [('tag_category', '')])
-        self.assertContains(response, '<input type="hidden" name="tag_category" value="">', html=True)
-
     def test_empty_tab_shows_info_boxes_not_charts(self):
         response = self.get()
         self.assertContains(response, 'no hashes checked in the selected range.')

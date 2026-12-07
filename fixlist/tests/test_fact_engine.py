@@ -10,6 +10,7 @@ from ..analyzer import _current_rules_version, analyze_log_text, invalidate_rule
 from ..fact_service import attach_fact_info, invalidate_if_tags_referenced
 from ..models import ClassificationRule, Fact, FactRule, FactTagSource, RuleTag, UserProfile
 from ..tagging import apply_tag
+from .fact_rules_shared import FactRulesMixin
 from .log_analyzer_api_shared import LogAnalyzerApiBaseTestCase
 
 B = ClassificationRule.STATUS_MALWARE
@@ -34,21 +35,7 @@ LOG = "\n".join([
 ])
 
 
-class FactEngineTests(LogAnalyzerApiBaseTestCase):
-    def setUp(self):
-        super().setUp()
-        self.fact = Fact.objects.create(name="Kaspersky installed")
-
-    def _rule(self, source_text, status=B, match_type=ClassificationRule.MATCH_SUBSTRING, **overrides):
-        return ClassificationRule.objects.create(
-            owner=self.user, status=status, match_type=match_type, source_text=source_text, **overrides,
-        )
-
-    def _fact_rule(self, source_text, match_type=FactRule.MATCH_SUBSTRING, fact=None, **overrides):
-        return FactRule.objects.create(
-            owner=self.user, fact=fact or self.fact, match_type=match_type, source_text=source_text, **overrides,
-        )
-
+class FactEngineTests(FactRulesMixin, LogAnalyzerApiBaseTestCase):
     def _tag_source(self, tag, **overrides):
         return FactTagSource.objects.create(fact=self.fact, tag=tag, **overrides)
 
