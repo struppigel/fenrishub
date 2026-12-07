@@ -1,4 +1,6 @@
 {% comment %}
 How many logs a classification rule decides, as last analyzed, linking to log
-search for them. Context: rule, count (its log_count). Wrap it in .rule-usage.
-{% endcomment %}{% if count %}<a href="{% url 'log_search' %}?rules={{ rule.pk }}">decides {{ count }} log{{ count|pluralize }}</a>{% else %}decides no logs{% endif %}
+search for them. Context: rule, count (its log_count), pending (its
+not_counted_yet: no logs, but saved after most logs were last analyzed). Wrap
+it in .rule-usage.
+{% endcomment %}{% if count %}<a href="{% url 'log_search' %}?rules={{ rule.pk }}">decides {{ count }} log{{ count|pluralize }}</a>{% elif pending %}<span title="saved after most logs were last analyzed; a rescan counts it">not counted yet</span>{% else %}decides no logs{% endif %}

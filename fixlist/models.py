@@ -2881,17 +2881,20 @@ def _note_rule_tag_fields_change(sender, instance, raw=False, **kwargs):
 
 
 @receiver([post_save, post_delete], sender=ClassificationRule)
-def _drop_tag_rule_match_cache(sender, raw=False, **kwargs):
-    """A saved or deleted rule can change which rules a tag's conditions match.
+def _drop_tag_rule_match_cache(sender, instance, raw=False, **kwargs):
+    """A saved or deleted rule can change which rules a tag's conditions match,
+    and its copy in the analyzer's rule pools is out of date.
 
-    Other processes notice through the rules fingerprint; this drops this
-    process's cache at once, even when the fingerprint would not move (a
-    rolled-back test reusing primary keys within one clock tick).
+    Other processes notice through the rules fingerprint and the pools'
+    stamps; this drops this process's copies at once, even when those would
+    not move (a rolled-back test reusing primary keys within one clock tick).
     """
     if raw:
         return
+    from .analyzer import forget_pooled_rule
     from .tagging import clear_rule_match_cache
     clear_rule_match_cache()
+    forget_pooled_rule(instance.pk)
 
 
 @receiver(post_save, sender=ClassificationRule)

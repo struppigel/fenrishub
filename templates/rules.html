@@ -418,7 +418,7 @@
                 <span class="rule-priority" title="rule id">#{{ rule.pk }}</span>
                 <span class="rule-source" title="{{ rule.source_text }}">{{ rule|highlight_parsed }}</span>
                 {% if filter_mode != 'own' or rule.owner_id != request.user.id %}<span class="rule-owner">{{ rule.owner.username }}</span>{% endif %}
-                <span class="rule-usage" title="logs this rule decides in its rule set, as last analyzed; rescan to update">{% include "partials/rule_usage.html" with count=rule.log_count %}</span>
+                <span class="rule-usage" title="logs this rule decides in its rule set, as last analyzed; rescan to update">{% include "partials/rule_usage.html" with count=rule.log_count pending=rule.not_counted_yet %}</span>
                 <div class="rule-actions">
                     <button type="button" class="rule-act view-btn" data-name="rule #{{ rule.pk }} &middot; {{ rule.status }} &middot; {{ rule.get_match_type_display }} &middot; p{{ rule.priority }}" data-content-id="rule-source-{{ rule.pk }}" data-details-id="rule-details-{{ rule.pk }}" title="show all details">view</button>
                     {% if rule.owner_id == request.user.id or request.user.is_superuser %}

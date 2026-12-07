@@ -66,6 +66,44 @@ def attach_log_counts(rules):
     return rules
 
 
+def _counted_until(rule_set_key):
+    """When the median fresh analysis of a rule set was made: a rule saved
+    later took part in fewer than half of the analyses its count reads. None
+    when the set has no fresh analysis."""
+    from .tagging import fresh_analyses_any_key
+
+    fresh = fresh_analyses_any_key(UploadedLog.objects.live()).filter(rule_set_key=rule_set_key)
+    total = fresh.count()
+    # Newest first: a rule saved after the one at (total - 1) // 2 is in at
+    # most that many analyses, fewer than half. One row or none: a log
+    # trashed since the count leaves fewer.
+    median = list(fresh.order_by('-updated_at').values_list('updated_at', flat=True)[
+        (total - 1) // 2:(total - 1) // 2 + 1
+    ]) if total else []
+    return median[0] if median else None
+
+
+def mark_not_counted_yet(rules):
+    """Set `not_counted_yet` on each of `rules` (with `log_count`): it decides
+    no log, but was saved after most of its rule set's logs were last
+    analyzed, so the count does not say much yet; a rescan counts it. Needs
+    the owners' profiles, like rule_log_counts, unless the rules carry
+    `_home_key`. Two queries per rule set with such a rule. Returns `rules`."""
+    uncounted = [rule for rule in rules if not rule.log_count]
+    for rule in rules:
+        rule.not_counted_yet = False
+    if not uncounted:
+        return rules
+    keys = {
+        rule.pk: getattr(rule, '_home_key', None) or home_rule_set_key(rule.owner) for rule in uncounted
+    }
+    until = {key: _counted_until(key) for key in set(keys.values())}
+    for rule in uncounted:
+        counted_until = until[keys[rule.pk]]
+        rule.not_counted_yet = counted_until is None or rule.updated_at > counted_until
+    return rules
+
+
 def _with_home_key(rules):
     if '_home_key' in rules.query.annotations:
         return rules

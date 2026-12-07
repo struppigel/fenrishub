@@ -2,15 +2,20 @@
 the rule editor show it: counted from the stored rule hits of fresh analyses
 of live logs, in the rule's own rule set."""
 
+from datetime import timedelta
+from unittest import mock
+
 from django.db import connection
 from django.test import TestCase
 from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
+from django.utils import timezone
 
 from ..models import ClassificationRule, Fact, FactRule, UploadedLog, UploadedLogAnalysis, UserProfile
 from ..rule_sets import home_rule_set_key
 from ..rule_usage import (
-    first_decided_line, logs_deciding_rules, rule_log_counts, with_log_count, without_hits,
+    attach_log_counts, first_decided_line, logs_deciding_rules, mark_not_counted_yet, rule_log_counts,
+    with_log_count, without_hits,
 )
 from ..upload_utils import store_cached_analysis
 from .factories import make_rule, make_uploaded_log, make_user
@@ -226,3 +231,96 @@ class RulesPageUsageTests(UsageBase):
 
     def test_add_page_shows_no_count(self):
         self.assertNotIn('id="ruleUsage"', self.client.get(reverse('add_rule')).content.decode())
+
+
+class NotCountedYetTests(UsageBase):
+    """A rule deciding no logs that was saved after most logs of its rule set
+    were last analyzed says "not counted yet", not "decides no logs"."""
+
+    def setUp(self):
+        super().setUp()
+        self.client.force_login(self.shared_owner)
+        self.start = timezone.now() - timedelta(days=1)
+        self.used = make_rule('used.exe', owner=self.shared_owner)
+        self.logs = [self.log('shared', self.used.pk) for _ in range(3)]
+        self.at(self.used, 0)
+        for minute, log in enumerate(self.logs, start=10):
+            self.analyzed_at(log, minute)
+
+    def at(self, rule, minute):
+        ClassificationRule.objects.filter(pk=rule.pk).update(updated_at=self.start + timedelta(minutes=minute))
+
+    def analyzed_at(self, log, minute):
+        UploadedLogAnalysis.objects.filter(upload=log).update(updated_at=self.start + timedelta(minutes=minute))
+
+    def flag(self, rule):
+        [loaded] = mark_not_counted_yet(attach_log_counts(_rules(rule)))
+        return loaded.not_counted_yet
+
+    def test_half_the_logs_analyzed_since_counts_it(self):
+        self.logs.append(self.log('shared', self.used.pk))
+        self.analyzed_at(self.logs[-1], 13)
+        new = make_rule('new.exe', owner=self.shared_owner)
+        self.at(new, 20)
+        self.analyzed_at(self.logs[0], 30)
+        self.assertTrue(self.flag(new))  # one of four
+        self.analyzed_at(self.logs[1], 31)
+        self.assertFalse(self.flag(new))  # two of four
+
+    def test_a_log_trashed_between_the_two_queries(self):
+        from django.db.models import QuerySet
+
+        from ..rule_usage import _counted_until
+
+        rule = make_rule('private.exe', owner=self.private_owner)
+        only = self.log(self.private_key, rule.pk)
+        real_count = QuerySet.count
+        trashed = []
+
+        def count_then_trash(queryset):
+            total = real_count(queryset)
+            if not trashed:
+                trashed.append(True)
+                UploadedLog.objects.filter(pk=only.pk).move_to_trash()
+            return total
+
+        with mock.patch.object(QuerySet, 'count', count_then_trash):
+            self.assertIsNone(_counted_until(self.private_key))
+        self.assertTrue(trashed)
+
+    def test_a_rule_saved_after_the_analyses(self):
+        new = make_rule('new.exe', owner=self.shared_owner)
+        self.at(new, 20)
+        self.assertTrue(self.flag(new))
+        self.assertFalse(self.flag(self.used))
+        content = self.client.get(reverse('rules'), {'filter': 'own'}).content.decode()
+        self.assertIn('>not counted yet</span>', content)
+        content = self.client.get(reverse('edit_rule', args=[new.pk])).content.decode()
+        self.assertIn('>not counted yet</span></div>', content)
+
+    def test_a_rule_saved_before_the_analyses_decides_no_logs(self):
+        old = make_rule('old.exe', owner=self.shared_owner)
+        self.at(old, 5)
+        self.assertFalse(self.flag(old))
+        content = self.client.get(reverse('edit_rule', args=[old.pk])).content.decode()
+        self.assertIn('decides no logs as last analyzed', content)
+
+    def test_counted_once_most_logs_are_analyzed_again(self):
+        new = make_rule('new.exe', owner=self.shared_owner)
+        self.at(new, 20)
+        self.analyzed_at(self.logs[0], 30)  # one log opened since: still most are older
+        self.assertTrue(self.flag(new))
+        self.analyzed_at(self.logs[1], 31)
+        self.assertFalse(self.flag(new))
+
+    def test_a_rule_set_without_analyses(self):
+        rule = make_rule('private.exe', owner=self.private_owner)
+        self.assertTrue(self.flag(rule))
+
+    def test_the_unused_filter_and_usage_sort_mark_it_too(self):
+        new = make_rule('new.exe', owner=self.shared_owner)
+        self.at(new, 20)
+        for params in ({'usage': 'unused'}, {'sort': 'usage'}):
+            response = self.client.get(reverse('rules'), {'filter': 'own', **params})
+            flags = {rule.pk: rule.not_counted_yet for rule in response.context['page_obj'].object_list}
+            self.assertTrue(flags[new.pk], params)

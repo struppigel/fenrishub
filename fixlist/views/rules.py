@@ -63,7 +63,7 @@ from ..rule_test_service import (
     wholelog_condition_report,
 )
 from ..rule_sorts import DEFAULT_RULE_SORT, RULE_SORTS, sort_rules
-from ..rule_usage import attach_log_counts, rule_log_counts, without_hits
+from ..rule_usage import attach_log_counts, mark_not_counted_yet, without_hits
 from ..validators import PayloadValidator
 from .guest import deny_guests, is_moderator
 from .utils import get_action_scoped_uploads, redirect_with_return_q, sanitize_return_q
@@ -597,12 +597,16 @@ def _rule_form_context(user, form: dict, *, editing: bool, return_q: str = '', r
     # A stored type no longer defined anywhere stays checked (saving keeps it), with a warning.
     unknown_log_types = [name for name in log_scope[1] if name not in log_type_choices]
 
+    counted = (
+        mark_not_counted_yet(attach_log_counts([rule]))[0]
+        if isinstance(rule, ClassificationRule) and rule.pk else None
+    )
+
     return {
         'unknown_log_types': unknown_log_types,
         # Logs the rule decides, as last analyzed (None on the add page and for fact rules).
-        'rule_log_count': (
-            rule_log_counts([rule])[rule.pk] if isinstance(rule, ClassificationRule) and rule.pk else None
-        ),
+        'rule_log_count': counted.log_count if counted else None,
+        'rule_not_counted_yet': bool(counted and counted.not_counted_yet),
         # For RuleForm.createLogScopePicker (json_script in add_rule.html).
         'log_scope_picker': {
             'choices': log_type_choices + unknown_log_types,
@@ -906,7 +910,7 @@ def rules_view(request):
     paginator = Paginator(_MixedRules(rules, fact_rules, merge_key, counted_rules), 12)
     page_obj = paginator.get_page(request.GET.get('page'))
     # How many logs each listed rule decides (one query per rule set on the page).
-    attach_log_counts(rule for rule in page_obj.object_list if not rule.is_fact_rule)
+    mark_not_counted_yet(attach_log_counts(rule for rule in page_obj.object_list if not rule.is_fact_rule))
 
     context = {
         'page_obj': page_obj,

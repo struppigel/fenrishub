@@ -619,7 +619,8 @@ def upsert_parsed_rule(parsed: dict, owner_id, log_scope: tuple | None = None) -
         )
         if (rule.all_log_types, rule.log_types) != (all_log_types, list(log_types)):
             rule.all_log_types, rule.log_types = all_log_types, list(log_types)
-            rule.save(update_fields=["all_log_types", "log_types"])
+            # updated_at too: it is what other processes' rule pools see change (on SQLite).
+            rule.save(update_fields=["all_log_types", "log_types", "updated_at"])
     return rule, created
 
 
@@ -867,6 +868,10 @@ def invalidate_rule_buckets_cache(rule_set_key: str | None = None) -> None:
     """
     if rule_set_key is None:
         _rule_buckets_cache.clear()
+        from django.db import connection
+        if connection.vendor != 'postgresql':
+            # Without a row version the pools' stamps miss bulk updates.
+            _rule_pools.clear()
     else:
         # list() snapshots the keys in one step: other threads insert entries.
         for key in [key for key in list(_rule_buckets_cache) if key[0] == rule_set_key]:
@@ -1145,6 +1150,82 @@ def _rule_set_rules(model, rule_set_key: str = SHARED_RULE_SET_KEY):
     return qs.filter(shared_rule_owners_q())
 
 
+# rule_set_key -> {pk: (stamp, rule)}: this process's copy of each rule set's
+# enabled classification rules, which every bucket load of the set (any log
+# type) reads. Fetching and building ~27k rule objects takes seconds, so a
+# load asks only for each rule's stamp (_rule_stamps, a fraction of that) and
+# fetches the rules that are new or whose stamp changed. Rule objects in here
+# are never changed in place: a changed rule is a new object.
+_rule_pools: dict = {}
+# More changed rules than this are fetched by one query for the whole set
+# rather than by primary keys (below SQLite's old limit of 999 parameters).
+_POOL_REFETCH_ALL_OVER = 900
+
+
+def _rule_load_order(rule):
+    """ClassificationRule.Meta.ordering, the order the rules were loaded in
+    before the pools: whole-log alerts are reported in it. NULL priorities
+    sort first, as PostgreSQL puts them in a descending order."""
+    priority = rule.priority
+    return (priority is not None, -(priority or 0), rule.status, rule.match_type, rule.source_text, rule.pk)
+
+
+def _rule_stamps(rule_set_key: str) -> dict:
+    """pk -> a stamp of each rule of the set that changes when the rule does,
+    and when its owner is renamed (the analysis shows the owner's name).
+
+    On PostgreSQL every write of a row, bulk updates included, makes a new
+    row version: a new location (ctid), and the writing transaction's id
+    (xmin), which keeps a reused location apart. Elsewhere updated_at changes
+    with every save, and owner_id with the one bulk update of rules (admin
+    owner reassignment)."""
+    from django.db import connection
+    qs = _rule_set_rules(ClassificationRule, rule_set_key).select_related(None).order_by()
+    if connection.vendor == 'postgresql':
+        from django.db.models.expressions import RawSQL
+        table = ClassificationRule._meta.db_table
+        qs = qs.annotate(_row_version=RawSQL(f'"{table}"."xmin"::text || "{table}"."ctid"::text', ()))
+        fields = ('pk', '_row_version', 'owner__username')
+    else:
+        fields = ('pk', 'updated_at', 'owner_id', 'owner__username')
+    return {row[0]: row[1:] for row in qs.values_list(*fields)}
+
+
+def _pooled_rules(rule_set_key: str = SHARED_RULE_SET_KEY) -> list:
+    """The enabled classification rules of a rule set (in _rule_load_order),
+    from _rule_pools after fetching the ones that changed since the last call."""
+    stamps = _rule_stamps(rule_set_key)
+    pool = _rule_pools.get(rule_set_key, {})
+    new_pool = {}
+    stale = set()
+    for pk, stamp in stamps.items():
+        entry = pool.get(pk)
+        if entry is not None and entry[0] == stamp:
+            new_pool[pk] = entry
+        else:
+            stale.add(pk)
+    if stale:
+        qs = _rule_set_rules(ClassificationRule, rule_set_key)
+        if len(stale) <= _POOL_REFETCH_ALL_OVER:
+            qs = qs.filter(pk__in=stale)
+        for rule in qs:
+            if rule.pk in stale:
+                # The path is the slow part of indexing a rule: worked out once.
+                rule._path_key = _rule_path(rule)
+                new_pool[rule.pk] = (stamps[rule.pk], rule)
+        # A stale pk not fetched was deleted or left the set in between.
+    _rule_pools[rule_set_key] = new_pool
+    return sorted((entry[1] for entry in new_pool.values()), key=_rule_load_order)
+
+
+def forget_pooled_rule(pk) -> None:
+    """Drop rule `pk` from every pool: it was saved or deleted in this process.
+    The stamps would notice too, except a rolled-back test reusing the pk
+    within one clock tick (on SQLite, whose ids repeat after a rollback)."""
+    for pool in list(_rule_pools.values()):
+        pool.pop(pk, None)
+
+
 def _new_buckets(parsed_filepath_exclusions, regex_by_rule_id=None) -> dict:
     """An empty matcher set. `regex_by_rule_id` is shared between sets whose
     rules come from the same table (the paint cache is keyed by pk)."""
@@ -1202,7 +1283,7 @@ def _load_rule_buckets(rule_set_key: str = SHARED_RULE_SET_KEY, log_type: str | 
     exclusions = _load_parsed_filepath_exclusions()
     buckets = _new_buckets(exclusions)
     plain, conditional, out_of_scope = [], [], []
-    for rule in _rule_set_rules(ClassificationRule, rule_set_key):
+    for rule in _pooled_rules(rule_set_key):
         if scope_log_type is not None and not rule.applies_to_log_type(scope_log_type):
             out_of_scope.append(rule)
         else:
@@ -1388,6 +1469,9 @@ def load_tag_finder() -> TagFinder:
 def _rule_path(rule) -> str:
     """The path key a rule matches lines through ('' without one): its stored
     path, else the path in its one-line source text."""
+    pooled = rule.__dict__.get("_path_key")  # set by _pooled_rules
+    if pooled is not None:
+        return pooled
     rule_path = (rule.normalized_filepath or "").strip().lower()
     if not rule_path and rule.filepath:
         rule_path = ex.path_key(rule.filepath)
