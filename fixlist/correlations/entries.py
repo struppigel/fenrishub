@@ -323,6 +323,7 @@ MATCH_NOTES = {
     'wmi': 'same WMI subscription',
     'typed': 'same typed command',
     'history': 'same PowerShell history',
+    'event': 'same event',
     MATCH_HOST: 'host program',
     MATCH_SIBLING: 'detected file in same folder',
     MATCH_NAME: 'same file name elsewhere',

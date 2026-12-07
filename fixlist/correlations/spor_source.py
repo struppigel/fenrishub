@@ -394,6 +394,9 @@ def _group_entries(upload_id, lines, known, index):
                     parent = body.strip()
                 continue
             key, value = sub
+            if key == 'command' and value and parent:
+                _history_command_entry(upload_id, index, title, at + 1, body.strip(), value, parent, known, profile)
+                continue
             if key not in _SUMMARY_PATH_KEYS or not value:
                 continue
             path = _sub_path(key, value.strip(), known, profile)
@@ -408,6 +411,20 @@ def _group_entries(upload_id, lines, known, index):
             _add_path_entry(index, path, entry)
 
 
+def _history_command_entry(upload_id, index, title, no, body, command, parent, known, profile):
+    """A "command:" sub-line of a PowerShell history's SUMMARY / TIMELINE line
+    under the command's key (_command_key), so CLICKFIX's rows of that command
+    link to it. Other "command:" sub-lines are left alone."""
+    owner = spor_log.split_item(parent, known, profile)
+    key = _command_key(_history_of(parent, owner.tag_list if owner else ()), command)
+    if not key:
+        return
+    entry = _plain_mention(upload_id, LOG_TYPE_SPOR, no, body, 'command', '', section=title,
+                           time=owner.time if owner else '', tags=owner.tags if owner else '')
+    entry['parent'] = owner.item[:200] if owner else ''
+    index.setdefault(key, []).append(entry)
+
+
 # "listening: C:\...\node.exe (pid 8728)" in a proxy finding's details (Spor 0.9.0).
 _LISTENING_RE = re.compile(r'(?:^|; )listening: ([A-Za-z]:\\.{1,400})')
 
@@ -418,9 +435,13 @@ def _summary_pairs(upload_id, lines, known, index):
     about a service, task or installed program is under its typed key too."""
     volumes = spor_log.device_volumes(lines)
     by_time = {}
+    history_rows = []   # Defender's "detection history deleted" events (_is_history_deleted)
     for no, title, item in spor_log.iter_section_items(lines, known):
         if item.time and item.trusted:
-            by_time.setdefault(item.time, []).append((no, title, item, _main_key(item, known, volumes)))
+            candidate = (no, title, item, _main_key(item, known, volumes))
+            by_time.setdefault(item.time, []).append(candidate)
+            if _is_history_deleted(title, item):
+                history_rows.append(candidate)
     pairs = []
     for no, item in spor_log.iter_summary_items(lines, known):
         if not item.trusted:
@@ -446,20 +467,38 @@ def _summary_pairs(upload_id, lines, known, index):
             index.setdefault(main, []).append(entry)
         for key in _entry_keys(item.text):
             index.setdefault(key, []).append(entry)
-        detail = _detail_line(item, main, by_time.get(item.time, ()) if item.time else ())
-        if detail is None:
-            continue
-        detail_no, title, detail_item, detail_key = detail
-        text, extra = spor_log.as_written(lines, detail_no)
-        detail_entry = _plain_mention(
-            upload_id, LOG_TYPE_SPOR, detail_no, text, 'details',
-            _file_of(index, detail_key) if detail_key else '', section=title, time=detail_item.time,
-            tags=detail_item.tags, extra=extra, severity=_item_severity(detail_item),
-        )
-        detail_entry['flags'] = detail_item.flags[:10]
-        detail_entry['file_status'] = detail_item.status
-        pairs.append(({**entry, 'role': 'in SUMMARY'}, detail_entry))
+        if _HISTORY_DELETED_SUMMARY_RE.match(item.item):
+            # "Defender detection history deleted 21 times since ...": every such event it counts.
+            details = history_rows
+        else:
+            detail = _detail_line(item, main, by_time.get(item.time, ()) if item.time else ())
+            details = [detail] if detail is not None else []
+        for detail_no, title, detail_item, detail_key in details:
+            text, extra = spor_log.as_written(lines, detail_no)
+            detail_entry = _plain_mention(
+                upload_id, LOG_TYPE_SPOR, detail_no, text, 'details',
+                _file_of(index, detail_key) if detail_key else '', section=title, time=detail_item.time,
+                tags=detail_item.tags, extra=extra, severity=_item_severity(detail_item),
+            )
+            detail_entry['flags'] = detail_item.flags[:10]
+            detail_entry['file_status'] = detail_item.status
+            pairs.append(({**entry, 'role': 'in SUMMARY'}, detail_entry))
     return pairs
+
+
+# Defender event 1013 in DEFENDER ("[1013] Defender detection history deleted")
+# and TIMELINE ("[DEF] Defender detection history deleted"), and its SUMMARY
+# line ("Defender detection history deleted 21 times since 2026-11-08 04:16:15").
+HISTORY_DELETED = 'Defender detection history deleted'
+_HISTORY_DELETED_SUMMARY_RE = re.compile(r'Defender detection history deleted \d+ times?\b')
+DEFHISTORY_PREFIX = 'defhistory:'
+
+
+def _is_history_deleted(title, item):
+    """True for a DEFENDER or TIMELINE [DEF] line of a deleted detection history."""
+    if item.item.strip() != HISTORY_DELETED:
+        return False
+    return title == spor_log.SECTION_DEFENDER or (title == spor_log.SECTION_TIMELINE and 'DEF' in item.tags.split())
 
 
 def _detail_line(item, main, candidates):
@@ -473,6 +512,14 @@ def _detail_line(item, main, candidates):
         return (next((c for c in timeline if c[2].text == item.text), None)
                 or next((c for c in timeline if main and c[3] == main), None))
     named = [c for c in candidates if word and c[1].lower().startswith(word)]
+    # A root certificate ("root certificate (machine): CN=... => thumbprint X")
+    # sums up DEFENDER's "Root certificates added" line with the same thumbprint.
+    m = _ROOT_THUMBPRINT_RE.search(item.rest)
+    if m:
+        for candidate in candidates:
+            other = _ROOT_THUMBPRINT_RE.search(candidate[2].rest)
+            if other and other.group(1).lower() == m.group(1).lower():
+                return candidate
     # A Defender detection without a file ("Defender detected: X => +3 more
     # times since ...") sums up the line of its time with the same threat.
     threat = spor_log.defender_threat(item.item)
@@ -692,6 +739,27 @@ TYPED_PREFIX = 'typed:'
 # (PSReadLine names the file after the host: "Visual Studio Code Host_history.txt".)
 _HISTORY_RE = re.compile(r'PowerShell (?:console )?history:? (?:\[([^\]]{1,80})\] )?([^\s\[\]][^\[\]]{0,119}?\.txt)\b')
 HISTORY_PREFIX = 'pshistory:'
+# A command of a PowerShell history: CLICKFIX's rows below the history's header
+# ("1 [suspicious] irm https://x | iex <==== !suspicious", "1 [last] ...") and the
+# "command:" sub-lines of its SUMMARY / TIMELINE line, under the history and the command.
+_HISTORY_ROW_RE = re.compile(r'^(\d{1,7}) \[([a-z]{1,20})\] (.{1,2000})$')
+PSCOMMAND_PREFIX = 'pscommand:'
+
+
+def _history_of(body, tag_list=()):
+    """'user|file' (lower case) of the PowerShell history a line names
+    (_HISTORY_RE; the user from its tags when the text has none), '' for none."""
+    m = _HISTORY_RE.search(body)
+    if not m:
+        return ''
+    user = m.group(1) or next((tag for tag in tag_list if tag not in ('ClickFix', 'PSH')), '')
+    return f'{user}|{m.group(2)}'.lower()
+
+
+def _command_key(history, command):
+    """The key of a command of a PowerShell history ('' without either)."""
+    command = ' '.join((command or '').split()).lower()[:300]
+    return f'{PSCOMMAND_PREFIX}{history}|{command}' if history and command else ''
 
 
 def _typed_key(text):
@@ -721,6 +789,9 @@ def _text_keys(title, item, body):
     text (see above); body: the line as written, without its indent."""
     found = []
     full = item.text or body
+    if item.time and _is_history_deleted(title, item):
+        # DEFENDER's [1013] line and TIMELINE's [DEF] copy of the same event.
+        found.append((DEFHISTORY_PREFIX + item.time, 'typed', ''))
     if 'Defender exclusion' in full:
         for value, kind in _exclusion_targets(full):
             if kind == 'name':
@@ -791,10 +862,9 @@ def _text_keys(title, item, body):
         if spor_log.is_path(typed.strip()):
             path = typed.strip()
             found.append((path.rstrip('\\'), 'folder' if path.endswith('\\') else 'path', ''))
-    m = _HISTORY_RE.search(body) if title in (spor_log.SECTION_SUMMARY, spor_log.SECTION_TIMELINE) else None
-    if m:
-        user = m.group(1) or next((tag for tag in item.tag_list if tag not in ('ClickFix', 'PSH')), '')
-        found.append((HISTORY_PREFIX + f'{user}|{m.group(2)}'.lower(), 'typed', ''))
+    history = _history_of(body, item.tag_list) if title in (spor_log.SECTION_SUMMARY, spor_log.SECTION_TIMELINE) else ''
+    if history:
+        found.append((HISTORY_PREFIX + history, 'typed', ''))
     return found
 
 
@@ -846,18 +916,37 @@ def _text_entries(upload_id, lines, known, index):
 
 def _history_headers(upload_id, lines, index):
     """CLICKFIX's "--- PowerShell console history: [user] <file> ---" lines under
-    the history's key (_HISTORY_RE), like its SUMMARY and TIMELINE lines."""
+    the history's key (_HISTORY_RE), like its SUMMARY and TIMELINE lines; the
+    rows below a header (_HISTORY_ROW_RE) under their command's key, and the
+    flagged ones under the history's key too (the harmless last lines are no
+    part of the finding)."""
     for title, start, end in spor_log.iter_sections(lines):
         if title != 'CLICKFIX':
             continue
+        history = ''   # of the header above, until the next "---" header
         for at in range(start + 1, end):
             body = lines[at].rstrip('\r').strip()
-            if not body.startswith('--- PowerShell console history'):
+            if body.startswith('---'):
+                history = ''
+                if body.startswith('--- PowerShell console history'):
+                    history = _history_of(body)
+                    if history:
+                        m = _HISTORY_RE.search(body)
+                        entry = _plain_mention(upload_id, LOG_TYPE_SPOR, at + 1, body, 'item', m.group(2), section=title)
+                        index.setdefault(HISTORY_PREFIX + history, []).append(entry)
                 continue
-            m = _HISTORY_RE.search(body)
-            if m:
-                entry = _plain_mention(upload_id, LOG_TYPE_SPOR, at + 1, body, 'item', m.group(2), section=title)
-                index.setdefault(HISTORY_PREFIX + f'{m.group(1) or ""}|{m.group(2)}'.lower(), []).append(entry)
+            m = _HISTORY_ROW_RE.match(body.split(' <==== ', 1)[0]) if history else None
+            if not m:
+                continue
+            flags = body.split(' <==== ', 1)[1].split() if ' <==== ' in body else []
+            entry = _plain_mention(upload_id, LOG_TYPE_SPOR, at + 1, body, 'item', '', section=title,
+                                   severity=evidence_severity(flags, ''))
+            entry['flags'] = flags[:10]
+            key = _command_key(history, m.group(3))
+            if key:
+                index.setdefault(key, []).append(entry)
+            if flags:
+                index.setdefault(HISTORY_PREFIX + history, []).append(entry)
 
 
 def _line_keys(index):

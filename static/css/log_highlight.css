@@ -463,8 +463,10 @@
    that copy, download and "view raw" read. inline-block keeps the token's
    hover underline off the label; it would also inherit the line's negative
    hanging-indent text-indent (see .hl-line) and shift its text back over the
-   hash, so that is reset. */
-.uploaded-content .hl-hash[data-cb]::after {
+   hash, so that is reset. A Spor line without a hash gets its file's badge on
+   its path (data-cb-line, views/centralbox.py add_self_hash_badges). */
+.uploaded-content .hl-hash[data-cb]::after,
+.uploaded-content .hl-path[data-cb-line]::after {
     content: attr(data-cb-label);
     display: inline-block;
     text-indent: 0;
@@ -477,8 +479,10 @@
     line-height: 1.3;
 }
 
-.uploaded-content .hl-hash[data-cb="malicious"]::after { color: var(--la-status-b); }
-.uploaded-content .hl-hash[data-cb="suspicious"]::after { color: var(--la-status-w); }
+.uploaded-content .hl-hash[data-cb="malicious"]::after,
+.uploaded-content .hl-path[data-cb-line][data-cb="malicious"]::after { color: var(--la-status-b); }
+.uploaded-content .hl-hash[data-cb="suspicious"]::after,
+.uploaded-content .hl-path[data-cb-line][data-cb="suspicious"]::after { color: var(--la-status-w); }
 .uploaded-content .hl-hash[data-cb="clean"]::after { color: var(--la-status-c); }
 .uploaded-content .hl-hash[data-cb="unknown"]::after,
 .uploaded-content .hl-hash[data-cb="pending"]::after {

@@ -64,9 +64,10 @@ _TYPED_MATCHES = {'run': 'registry', 'svc': 'service', 'task': 'task', 'uninstal
                   # Spor 0.15.0: a registry value in FRST's shape (DEFENDER [setting], its SUMMARY / TIMELINE lines)
                   'regval': 'registry',
                   # spor_source._text_keys: an unpacked extension's id, an account, a WMI subscription, a TypeLib
-                  # registration, a typed command, a PowerShell history
+                  # registration, a typed command, a PowerShell history and one of its commands, a Defender
+                  # event in DEFENDER and TIMELINE (the detection history deleted)
                   'ext': 'extension', 'account': 'account', 'wmi': 'wmi', 'typelib': 'registry', 'typed': 'typed',
-                  'pshistory': 'history'}
+                  'pshistory': 'history', 'pscommand': 'history', 'defhistory': 'event'}
 # The links whose entries may give a line its status, and the statuses they may give.
 RATING_MATCHES = frozenset({None, MATCH_SAME_HASH, MATCH_SUMMARY, MATCH_SIGNED})
 SELF_STATUSES = frozenset({'B', 'P', '!'})
@@ -177,12 +178,14 @@ class SelfLinks:
     log page needs up front: the line's status letter (B / P / !), 'm' for a
     neutral marker (the line or a linked line is notable), '' for a line whose
     links show from its hover icons only (the log page still marks the ones
-    in hash_lines). `entries(no)` gives one line's
+    in marked_lines). `entries(no)` gives one line's
     entries (the info box asks for them when it opens): a big log links
-    thousands of lines, too much to put into its page."""
+    thousands of lines, too much to put into its page. `files_lines`: the
+    FILES lines of the log (timeline_files_lines)."""
 
-    def __init__(self, links, notable_lines):
+    def __init__(self, links, notable_lines, files_lines=frozenset()):
         self._links = {no: collector for no, collector in links.items() if collector.links}
+        self._files_lines = frozenset(files_lines)
         self.codes = {}
         for no, collector in self._links.items():
             marked = no in notable_lines or any(entry['line_no'] in notable_lines for entry, _extra in collector.links)
@@ -229,6 +232,20 @@ class SelfLinks:
         them a marker even when nothing about them is notable, so a "loaded:"
         line shows that its file's hash is known and can be looked up."""
         return list(self.rating_hashes())
+
+    def timeline_files_lines(self):
+        """[line no (str)] of the FILES lines linked to a TIMELINE line of their
+        file (an 'evidence' entry): the file is part of the timeline, so the
+        log page marks its hash line even when nothing about it is notable."""
+        return [
+            str(no) for no in self._files_lines
+            if no in self._links and any(entry.get('kind') == 'evidence' for entry, _extra in self._links[no].links)
+        ]
+
+    def marked_lines(self):
+        """[line no (str)] the log page marks even with code '': hash_lines and
+        timeline_files_lines."""
+        return sorted(set(self.hash_lines()) | set(self.timeline_files_lines()), key=int)
 
     def as_dict(self):
         """{line no (str): [entry]} of every linked line."""
@@ -324,7 +341,11 @@ def compute(upload_id, content):
         entry['line_no'] for entries in (*index.values(), *facts.certs.values()) for entry in entries
         if entry.get('line_no') and not entry.get('folder') and notable(entry)
     }
-    return SelfLinks(links, notable_lines)
+    files_lines = {
+        entry['line_no'] for entries in index.values() for entry in entries
+        if entry.get('kind') == 'file_info' and entry.get('line_no')
+    }
+    return SelfLinks(links, notable_lines, files_lines)
 
 
 def _is_folder_key(index, key, no):

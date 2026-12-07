@@ -50,7 +50,7 @@ from ..upload_utils import (
 )
 from .. import centralbox_auto, spam_filter
 from .centralbox import (
-    add_hash_summary, add_self_link_context, page_correlation_context, page_hash_context,
+    add_hash_summary, add_self_hash_badges, add_self_link_context, page_correlation_context, page_hash_context,
     page_reverse_correlation_context,
 )
 from .guest import deny_guests
@@ -623,6 +623,9 @@ def view_uploaded_log(request, upload_id):
         centralbox_context = page_hash_context(uploaded_log, request.user)
         if uploaded_log.log_type in ('Fixlog', 'MAU', LOG_TYPE_SPOR):
             add_hash_summary(highlight, uploaded_log, centralbox_context)
+        if request.user.is_authenticated:
+            # A Spor line without a hash: the badge of its file's FILES hash (as its self links).
+            add_self_hash_badges(uploaded_log, centralbox_context)
     if request.user.is_authenticated:
         # Resumes queued automatic fresh lookups after a restart (cheap when idle).
         centralbox_auto.ensure_auto_drainer()

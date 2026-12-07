@@ -484,9 +484,10 @@ def add_self_link_context(uploaded_log, context):
     `self_lines` {line no: code} (status letter, 'm' for a neutral marker, ''
     for links from the hover icons only), `self_url`, which gives one line's
     entries when its info box opens (all of them would be too big for the
-    page), `self_hash_lines` [line no]: lines with code '' that link to their
-    own file's FILES hash (SelfLinks.hash_lines; marked anyway, so the hash
-    shows without hovering), `self_centralbox` {line no: status letter}: the
+    page), `self_hash_lines` [line no]: lines with code '' marked anyway
+    (SelfLinks.marked_lines): lines that link to their own file's FILES hash,
+    so the hash shows without hovering, and FILES lines of a file in the
+    timeline), `self_centralbox` {line no: status letter}: the
     colour the stored centralbox verdicts of a line's own file (or copy) give
     it, which the page uses only when nothing else gives the line a status,
     and `self_lookup` [line no]: lines whose linked FILES hashes have no
@@ -507,7 +508,7 @@ def add_self_link_context(uploaded_log, context):
             }
         context['self_lines'] = links.codes
         context['self_hash_lines'] = sorted(
-            (no for no in links.hash_lines() if not links.codes.get(no)), key=int,
+            (no for no in links.marked_lines() if not links.codes.get(no)), key=int,
         )
         context['self_url'] = f"{reverse('spor_self_links_api')}?upload_id={uploaded_log.upload_id}"
         context['self_centralbox'] = _self_centralbox_lines(links.rating_hashes())
@@ -517,6 +518,40 @@ def add_self_link_context(uploaded_log, context):
     except Exception:
         logger.exception('Adding Spor self links failed for %s', uploaded_log.upload_id)
         return context
+
+
+# The stored verdicts a line badge shows (add_self_hash_badges), worst first.
+_BADGE_VERDICTS = ('malicious', 'suspicious')
+
+
+def add_self_hash_badges(uploaded_log, centralbox_context):
+    """A Spor log page's centralbox badges on lines without a hash: the lines
+    linked to their own file's FILES hash (or a copy's: SelfLinks.rating_hashes)
+    whose stored verdict is malicious or suspicious get `line_hashes` {line no:
+    SHA-256} in the centralbox context; the page labels the line's path with
+    that hash's verdict and tags, like the hash in FILES (a clean verdict stays
+    on the hash). Never raises; the context unchanged for other logs."""
+    if uploaded_log.log_type != LOG_TYPE_SPOR or not centralbox_context:
+        return centralbox_context
+    try:
+        links = spor_self.for_upload(uploaded_log)
+        if links is None:
+            return centralbox_context
+        verdicts = centralbox_context.get('verdicts') or {}
+        md5_map = centralbox_context.get('md5_map') or {}
+        rank = {verdict: at for at, verdict in enumerate(_BADGE_VERDICTS)}
+        found = {}
+        for no, hashes in links.rating_hashes().items():
+            shas = {value if is_sha256(value) else md5_map.get(value, '') for value in hashes} - {''}
+            shown = [sha for sha in shas if (verdicts.get(sha) or {}).get('verdict') in rank]
+            if shown:
+                found[no] = min(shown, key=lambda sha: (rank[verdicts[sha]['verdict']], sha))
+        if found:
+            centralbox_context['line_hashes'] = found
+        return centralbox_context
+    except Exception:
+        logger.exception('Adding the Spor line badges failed for %s', uploaded_log.upload_id)
+        return centralbox_context
 
 
 # HashVerdict lookups per query (the IN list of one query).

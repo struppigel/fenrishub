@@ -728,6 +728,10 @@ const Centralbox = (function () {
     // Hashes waiting for an automatic fresh lookup (centralbox_auto.py).
     const queued = new Set(Array.isArray(data.queued) ? data.queued : []);
     const auto = Array.isArray(data.auto) ? data.auto : [];
+    // Spor lines without a hash: line no -> the SHA256 of their file's FILES
+    // line (views/centralbox.py add_self_hash_badges); their path gets its badge.
+    const lineHashes = (data.line_hashes && typeof data.line_hashes === 'object') ? data.line_hashes : {};
+    const LINE_VERDICTS = ['malicious', 'suspicious'];
     // Trojan Killer file MD5s: shown through the SHA256 they stand for
     // (md5_map), or as "not in centralbox" once centralbox said so.
     const md5Rows = Array.isArray(data.md5_rows) ? data.md5_rows : [];
@@ -812,11 +816,40 @@ const Centralbox = (function () {
             const v = verdictFor(hash);
             const l = label(v);
             if (!l) return;
-            const names = tagNames(hash);
-            const text = (l.cls === 'unknown' ? l.text : 'centralbox: ' + l.text)
-                + (names.length ? DOT + names.join(', ') : '');
             token.dataset.cb = l.cls;
-            token.dataset.cbLabel = text;
+            token.dataset.cbLabel = badgeText(l, hash);
+            token.title = describe(v, verdictText(v, l.text), hash);
+        });
+    }
+
+    function badgeText(l, hash) {
+        const names = tagNames(hash);
+        return (l.cls === 'unknown' ? l.text : 'centralbox: ' + l.text) + (names.length ? DOT + names.join(', ') : '');
+    }
+
+    // The badge of a Spor line's file on its path (lineHashes): malicious or
+    // suspicious only, and not on a line that shows the hash itself.
+    function markLines() {
+        Object.keys(lineHashes).forEach(no => {
+            const hash = String(lineHashes[no] || '').toLowerCase();
+            const line = /^\d+$/.test(no) ? document.getElementById('L' + no) : null;
+            const token = line && isHash(hash) ? line.querySelector('.hl-path') : null;
+            if (!token) return;
+            const own = Array.from(line.querySelectorAll('.hl-hash')).some(t => t.textContent.trim().toLowerCase() === hash);
+            const v = verdictFor(hash);
+            const l = own ? null : label(v);
+            if (!l || !LINE_VERDICTS.includes(l.cls)) {
+                if (token.dataset.cbLine) {
+                    delete token.dataset.cb;
+                    delete token.dataset.cbLabel;
+                    delete token.dataset.cbLine;
+                    token.removeAttribute('title');
+                }
+                return;
+            }
+            token.dataset.cb = l.cls;
+            token.dataset.cbLabel = badgeText(l, hash);
+            token.dataset.cbLine = '1';
             token.title = describe(v, verdictText(v, l.text), hash);
         });
     }
@@ -885,6 +918,7 @@ const Centralbox = (function () {
     function render() {
         try {
             markTokens();
+            markLines();
             flagSummary();
         } catch (error) {
             // Markers are a nicety; never let them break the page.
@@ -1085,8 +1119,9 @@ const CaseCorrelations = (function () {
         // Lines whose linked FILES hashes can still be looked up on centralbox
         // (the lookup icon before their entries are fetched).
         lookup: new Set(Array.isArray(data.self_lookup) ? data.self_lookup.map(String) : []),
-        // Lines with code '' linked to their own file's FILES hash: marked
-        // anyway (neutral), so the hash shows without hovering.
+        // Lines with code '' marked anyway (neutral): linked to their own
+        // file's FILES hash, so the hash shows without hovering, or the FILES
+        // line of a file in the timeline (SelfLinks.marked_lines).
         hashLines: new Set(Array.isArray(data.self_hash_lines) ? data.self_hash_lines.map(String) : []),
         // Line no -> the status the stored centralbox verdicts of its own
         // file's FILES hash give it: the colour when nothing else gives one.
@@ -1308,7 +1343,7 @@ const CaseCorrelations = (function () {
         });
         markers = [];
         // Self-link lines with code '' have no marker (only the hover icon),
-        // unless their own file's FILES hash is linked (hashLines).
+        // unless they are in hashLines (SelfLinks.marked_lines).
         const numbers = new Set(Object.keys(data.lines));
         Object.keys(selfLinks.codes).forEach(no => {
             if (selfLinks.codes[no] || selfLinks.hashLines.has(no)) numbers.add(no);
