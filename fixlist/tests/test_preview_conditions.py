@@ -1,8 +1,11 @@
 """The rule editor's previews check a candidate rule's conditions: the pasted
-text as one small log, stored logs from the facts of their cached analysis."""
+text as one small log, stored logs from the facts of their cached analysis or,
+where that is out of date, from their content."""
 
 import json
+from unittest.mock import patch
 
+from django.core.cache import cache
 from django.urls import reverse
 
 from ..analyzer import (
@@ -12,6 +15,7 @@ from ..analyzer import (
 from ..fact_service import ConditionSpec
 from ..models import ClassificationRule, Fact, FactRule, FactTagSource, RuleCondition, RuleTag
 from ..rule_sets import resolve_user_rule_set_key
+from ..rule_test_service import CachedFactCheck
 from ..upload_utils import store_cached_analysis
 from .factories import make_uploaded_log
 from .log_analyzer_api_shared import LogAnalyzerApiBaseTestCase
@@ -35,6 +39,9 @@ SPOR = "\n".join([
 class PreviewConditionTests(LogAnalyzerApiBaseTestCase):
     def setUp(self):
         super().setUp()
+        # Facts the stored-log preview found from content are kept in the
+        # cache; ids and rules_version repeat between rolled-back tests.
+        cache.clear()
         self.client.force_login(self.user)
         self.fact = Fact.objects.create(name="nvidia installed")
         self.fact_rule = FactRule.objects.create(
@@ -156,19 +163,101 @@ class PreviewConditionTests(LogAnalyzerApiBaseTestCase):
         self.assertEqual([ref["upload_id"] for ref in result["logs"]], ["without-nvidia"])
         self.assertEqual(data["conditions_unchecked_logs"], 0)
 
-    def test_logs_analyzed_before_the_fact_changed_are_unchecked(self):
+    def test_logs_analyzed_before_the_fact_changed_are_checked_from_their_content(self):
         self._stored("with-nvidia", PASTED)
+        self._stored("without-nvidia", TARGET)
         self.fact_rule.description = "changed after the analysis"
         self.fact_rule.save()
         data = self._scan(self._conditions(FORBID))
         [result] = data["results"]
-        self.assertEqual(result["logs"], [{"upload_id": "with-nvidia", "line_number": 3, "conditions": "unchecked"}])
-        self.assertEqual(data["conditions_unchecked_logs"], 1)
+        self.assertEqual(result["logs"], [{"upload_id": "without-nvidia", "line_number": 1}])
+        self.assertEqual(data["conditions_unchecked_logs"], 0)
 
-    def test_logs_without_an_analysis_are_unchecked(self):
+    def test_logs_without_an_analysis_are_checked_from_their_content(self):
         self._stored("never-analyzed", PASTED, analyze=False)
-        data = self._scan(self._conditions(FORBID))
-        self.assertEqual(data["conditions_unchecked_logs"], 1)
+        self.assertEqual(self._scan(self._conditions(FORBID))["results"], [])
+        data = self._scan(self._conditions(REQUIRE))
+        [result] = data["results"]
+        self.assertEqual(result["logs"], [{"upload_id": "never-analyzed", "line_number": 3}])
+        self.assertEqual(data["conditions_unchecked_logs"], 0)
+
+    def test_a_fact_rule_changed_after_the_analysis_is_used(self):
+        # The cached analysis found no fact; the fact rule now finds it.
+        self._stored("with-nvidia", PASTED)
+        self.fact_rule.source_text = "Roaming"
+        self.fact_rule.save()
+        invalidate_rule_buckets_cache()
+        data = self._scan(self._conditions(REQUIRE, RuleCondition.SCOPE_BLOCK))
+        [result] = data["results"]
+        self.assertEqual([ref["upload_id"] for ref in result["logs"]], ["with-nvidia"])
+
+    def test_block_scope_looks_at_the_block_only(self):
+        roaming = Fact.objects.create(name="runs from Roaming")
+        FactRule.objects.create(
+            owner=self.user, fact=roaming, match_type="substring", source_text="\\AppData\\Roaming\\",
+            all_log_types=True,
+        )
+        make_uploaded_log("spor-log", content=SPOR, log_type="Spor")
+        response = self.client.post(reverse("test_rule_logs_api"), data=json.dumps({
+            "source_text": "[task]", "status": B, "match_type": "substring", "log_types": ["Spor"],
+            "conditions": self._conditions(REQUIRE, RuleCondition.SCOPE_BLOCK, roaming),
+        }), content_type="application/json")
+        data = response.json()
+        self.assertEqual([result["line"] for result in data["results"]], [SPOR.split("\n")[1]])
+        self.assertEqual(data["conditions_unchecked_logs"], 0)
+
+    def test_section_scope_forbid(self):
+        content = "\n".join([
+            "==================== Services (Whitelisted) ====================",
+            NVIDIA,
+            "==================== Registry (Whitelisted) ====================",
+            TARGET,
+        ])
+        self._stored("two-sections", content, analyze=False)
+        data = self._scan(self._conditions(FORBID, RuleCondition.SCOPE_SECTION))
+        [result] = data["results"]
+        self.assertEqual(result["logs"], [{"upload_id": "two-sections", "line_number": 4}])
+
+    def test_whole_log_rule_on_a_log_without_an_analysis(self):
+        self._stored("with-nvidia", PASTED, analyze=False)
+        self._stored("without-nvidia", TARGET, analyze=False)
+        response = self.client.post(reverse("test_rule_logs_api"), data=json.dumps({
+            "source_text": "upd\\.exe", "status": B, "match_type": "regex", "whole_log": True,
+            "conditions": self._conditions(REQUIRE),
+        }), content_type="application/json")
+        data = response.json()
+        self.assertEqual([log["upload_id"] for log in data["logs"]], ["with-nvidia"])
+        self.assertEqual(data["conditions_unchecked_logs"], 0)
+
+    def test_facts_found_from_content_are_kept_for_the_next_request(self):
+        self._stored("never-analyzed", PASTED, analyze=False)
+        first = self._scan(self._conditions(FORBID))
+        with patch("fixlist.rule_test_service.find_line_facts") as find:
+            second = self._scan(self._conditions(FORBID))
+        find.assert_not_called()
+        self.assertEqual(first, second)
+
+    def test_a_tag_put_on_a_rule_after_a_preview_counts_in_the_next(self):
+        tag = RuleTag.objects.create(name="NVIDIA")
+        rule = ClassificationRule.objects.create(
+            owner=self.user, status="S", match_type="substring", source_text="nvlddmkm",
+        )
+        invalidate_rule_buckets_cache()
+        self._stored("never-analyzed", PASTED, analyze=False)
+        conditions = [{"tag_id": tag.pk, "polarity": FORBID, "scope": RuleCondition.SCOPE_LOG}]
+        self.assertEqual(len(self._scan(conditions)["results"]), 1)
+        # No saved condition or tag source names the tag: no new rules_version.
+        rule.tags.add(tag)
+        self.assertEqual(self._scan(conditions)["results"], [])
+
+    def test_logs_past_the_time_budget_are_unchecked(self):
+        log = self._stored("never-analyzed", PASTED, analyze=False)
+        # A deadline long past: no time to read the log's facts.
+        check = CachedFactCheck([ConditionSpec(self.fact.pk, FORBID, RuleCondition.SCOPE_LOG)], "shared", deadline=0.0,
+                                read_content=True)
+        check.prepare(log.pk, log.upload_id, log.content, log.content_hash, log.log_type)
+        self.assertEqual(check("never-analyzed", 1), "unchecked")
+        check.save()  # nothing found, nothing kept
 
     def test_without_conditions_the_scan_is_unchanged(self):
         self._stored("with-nvidia", PASTED, analyze=False)

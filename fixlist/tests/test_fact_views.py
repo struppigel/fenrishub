@@ -66,6 +66,13 @@ class FactViewTests(LogAnalyzerApiBaseTestCase):
         # Still in the page, so saving posts the existing tag sources back.
         self.assertContains(response, 'id="factTagSources"')
 
+    def test_editor_caps_a_long_fact_rule_source(self):
+        fact = Fact.objects.create(name="random-looking name")
+        self._fact_rule(fact, source_text="result = False  # " + "ab " * 400 + "END-OF-SCRIPT")
+        response = self.client.get(reverse("fact_edit", args=[fact.pk]))
+        self.assertContains(response, "result = False")
+        self.assertNotContains(response, "END-OF-SCRIPT")
+
     def test_bad_tag_source_is_refused(self):
         fact = Fact.objects.create(name="Kaspersky installed")
         response = self.client.post(reverse("fact_edit", args=[fact.pk]), {

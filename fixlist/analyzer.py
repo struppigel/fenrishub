@@ -2814,25 +2814,43 @@ def find_facts(raw_text, buckets, log_type=None, tag_finder=None):
     a `tag_finder` (TagFinder) the tags too. The previewed rule may name a tag
     that no saved condition does, so the caller passes its own finder."""
     facts = FactIndex()
-    if not (buckets.get("__fact_tag_sources") or buckets.get("__facts") is not None or tag_finder is not None):
+    if not finds_facts(buckets, tag_finder):
         return facts, log_layout.analyzed_lines(raw_text)
     raw_text = raw_text or ""
     inputs = log_inputs(raw_text, log_type, buckets)
     walked = inputs.walked
     for item in walked:
-        features = inputs.features[item.index]
-        text = inputs.texts[item.index]
-        flat = inputs.line_matches(item.index, text, buckets)
-        effective, shadowed, _label, _priority = _split_by_priority(flat)
-        deciding = _deciding_rule_ids(effective)
-        _record_line_facts(facts, item.index, text, features, buckets, effective + shadowed, deciding)
-        if tag_finder is not None:
-            tag_finder.record_line(facts, item.index, deciding)
+        find_line_facts(facts, inputs, item.index, buckets, tag_finder)
+    find_wholelog_facts(facts, raw_text, buckets, tag_finder)
+    return facts, walked
+
+
+def finds_facts(buckets, tag_finder=None) -> bool:
+    """Whether find_facts can find anything with these buckets at all."""
+    return bool(buckets.get("__fact_tag_sources") or buckets.get("__facts") is not None or tag_finder is not None)
+
+
+def find_line_facts(facts, inputs, index, buckets, tag_finder=None):
+    """Record in `facts` what find_facts finds on analyzed line `index` of
+    `inputs` (LogInputs), so a caller can look at some lines only."""
+    features = inputs.features[index]
+    text = inputs.texts[index]
+    flat = inputs.line_matches(index, text, buckets)
+    effective, shadowed, _label, _priority = _split_by_priority(flat)
+    deciding = _deciding_rule_ids(effective)
+    _record_line_facts(facts, index, text, features, buckets, effective + shadowed, deciding)
+    if tag_finder is not None:
+        tag_finder.record_line(facts, index, deciding)
+
+
+def find_wholelog_facts(facts, raw_text, buckets, tag_finder=None):
+    """Record in `facts` what find_facts finds about the whole log (whole-log
+    fact rules, alert rules that fired, warnings for tags)."""
+    raw_text = raw_text or ""
     fired = _record_wholelog_facts(facts, raw_text, buckets)
     if tag_finder is not None:
         warnings = _build_log_warnings(raw_text, detect_log_type(raw_text)) if tag_finder.by_code else ()
         tag_finder.record_wholelog(facts, [rule.pk for rule in fired], warnings)
-    return facts, walked
 
 
 def _record_tag_source_facts(facts, index, deciding_rule_ids, matches, tag_sources):

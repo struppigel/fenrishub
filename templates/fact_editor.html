@@ -142,7 +142,7 @@
             {% for rule in fact_rules %}
             <tr class="{% if not rule.is_enabled %}fact-rule-disabled{% endif %}">
                 <td>{{ rule.get_match_type_display }}{% if rule.whole_log %} &middot; whole log{% endif %}{% if rule.only_entry_types %} &middot; only: {{ rule.only_entry_types|join:", " }}{% endif %}</td>
-                <td class="fact-rule-source">{{ rule.source_text }}</td>
+                <td class="fact-rule-source">{{ rule.source_text|truncatechars:300 }}</td>
                 <td>{{ rule.owner.username }}</td>
                 <td>{{ rule.log_scope_label }}</td>
                 <td style="white-space: nowrap;">

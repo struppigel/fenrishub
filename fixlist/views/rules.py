@@ -1591,10 +1591,13 @@ def test_rule_logs_api(request):
     )
     # Each matched line's existing verdict uses the rules of its log's type.
     log_type_by_upload = {}
+    deadline = time.monotonic() + LOG_PREVIEW_TIME_BUDGET_S
     # A rule with conditions: checked against the facts of each log's cached
-    # analysis (the viewer's rule set); logs without a usable one are unchecked.
+    # analysis (the viewer's rule set), or found from the log's content where
+    # that is out of date; logs the time budget leaves no time for are unchecked.
     fact_check = CachedFactCheck(
-        rule['conditions'], resolve_user_rule_set_key(request.user), rule['exclude_rule_id'],
+        rule['conditions'], resolve_user_rule_set_key(request.user), rule['exclude_rule_id'], deadline=deadline,
+        read_content=True,
     ) if rule['conditions'] else None
 
     def corpus():
@@ -1605,7 +1608,6 @@ def test_rule_logs_api(request):
             yield upload_id, content
 
     logs = corpus()
-    deadline = time.monotonic() + LOG_PREVIEW_TIME_BUDGET_S
 
     try:
         if rule['whole_log']:
@@ -1642,6 +1644,8 @@ def test_rule_logs_api(request):
             response_payload.update(scan)
     except ValueError as exc:
         return JsonResponse({'error': str(exc)}, status=400)
+    if fact_check is not None:
+        fact_check.save()
 
     response_payload['max_logs'] = LOG_PREVIEW_MAX_LOGS
     response_payload['max_lines'] = LOG_PREVIEW_MAX_LINES

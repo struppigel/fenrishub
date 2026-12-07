@@ -1,10 +1,12 @@
 """Service helpers for rule-testing endpoint logic."""
 
+import hashlib
 import re
 import time
 
 from . import frst_extractors as ex
 from . import log_layout, regex_engine, script_matcher
+from django.core.cache import cache
 from django.db.models import Max
 
 from .analyzer import (
@@ -14,11 +16,15 @@ from .analyzer import (
     STATUS_PRECEDENCE,
     _BLOCK_REGEX_FLAGS,
     _FILEPATH_FALLBACK_EFFECTIVE_PRIORITY,
+    _current_rules_version,
     _get_cached_rule_buckets,
     condition_report,
     conditions_for_specs,
     entry_types_allow,
     find_facts,
+    find_line_facts,
+    find_wholelog_facts,
+    finds_facts,
     find_substring_ranges,
     inspect_line_matches,
     line_features,
@@ -29,6 +35,7 @@ from .analyzer import (
     single_block_inputs,
 )
 from .fact_index import FactIndex
+from .fact_service import condition_key_for
 from .log_types import ANALYZED_LOG_TYPES, LOG_TYPE_SPOR, rule_scope_log_type
 from .models import (
     ClassificationRule, Fact, FactRule, FactTagSource, PRIORITY_MAX, PRIORITY_MIN, RuleCondition,
@@ -75,16 +82,110 @@ def wholelog_condition_report(log_text, specs, buckets, log_type=None, exclude_r
     return condition_report(conditions_for_specs(specs), facts, None, None, [item.line_no for item in walked])
 
 
+# How long facts found from a log's content in the stored-log preview are
+# kept for the next preview request (the editor reruns it on every edit).
+FRESH_FACTS_CACHE_TTL = 3600
+
+
+class _FreshFacts:
+    """The facts of one log found from its content (not from a cached
+    analysis), on the analyzed lines in `done` only, and about the whole log
+    once `wholelog_done`. Kept in Django's cache between preview requests."""
+    __slots__ = ('facts', 'done', 'wholelog_done')
+
+    def __init__(self):
+        self.facts = FactIndex()
+        self.done = set()
+        self.wholelog_done = False
+
+    def __getstate__(self):
+        return self.facts, self.done, self.wholelog_done
+
+    def __setstate__(self, state):
+        self.facts, self.done, self.wholelog_done = state
+
+
+class _ContentLog:
+    """A log the check reads from its content: what finding its facts needs,
+    made when the scan first asks about one of its lines."""
+
+    def __init__(self, content, log_type, buckets, needs_layout, fresh, cache_key, can_find):
+        self.content = content
+        self.buckets = buckets
+        self.inputs = log_inputs(content, log_type, buckets)
+        self.structure = self.inputs.structure
+        if self.structure is None and needs_layout:
+            self.structure = log_layout.layout(content, log_type)
+        self.line_nos = [item.line_no for item in self.inputs.walked]
+        self.fresh = fresh
+        self.cache_key = cache_key
+        # False: no fact rule, tag source or tag finder, so nothing is ever found.
+        self.can_find = can_find
+        self.changed = False
+        self._members = {}  # scope -> unit id -> [analyzed-line index]
+        # Units (unit_lines keys) whose lines were all looked at in this request,
+        # so a unit checked for many matched lines is walked once.
+        self._units_done = set()
+
+    def unit_lines(self, scope, index):
+        """`(key, lines)`: the analyzed-line indexes a condition of `scope` on
+        line `index` looks at (its block, its section, or for log scope every
+        line) and a key naming that unit. A block or section condition of a
+        whole-log rule (`index` None) never holds evidence: no lines."""
+        if scope == RuleCondition.SCOPE_LOG or self.structure is None:
+            return ('all',), range(len(self.line_nos))
+        if index is None:
+            return ('none',), ()
+        of = self.structure.block_of if scope == RuleCondition.SCOPE_BLOCK else self.structure.section_of
+        members = self._members.get(scope)
+        if members is None:
+            members = {}
+            for line, unit in enumerate(of):
+                members.setdefault(unit, []).append(line)
+            self._members[scope] = members
+        return (scope, of[index]), members.get(of[index], ())
+
+    def find(self, key, lines, wholelog, tag_finder, deadline):
+        """Find the facts of `lines` (unit `key`, and about the whole log) not
+        found yet. False when the deadline passed first."""
+        if not self.can_find:
+            return True
+        fresh = self.fresh
+        if key not in self._units_done:
+            for line in lines:
+                if line in fresh.done:
+                    continue
+                if deadline is not None and time.monotonic() > deadline:
+                    return False
+                find_line_facts(fresh.facts, self.inputs, line, self.buckets, tag_finder)
+                fresh.done.add(line)
+                self.changed = True
+            self._units_done.add(key)
+        if wholelog and not fresh.wholelog_done:
+            find_wholelog_facts(fresh.facts, self.content, self.buckets, tag_finder)
+            fresh.wholelog_done = True
+            self.changed = True
+        return True
+
+
 class CachedFactCheck:
     """The `line_check` of scan_logs_for_rule_matches: a candidate rule's
     conditions checked against the facts saved with each log's cached
     analysis (rule set `rule_set_key`).
 
-    A log counts only when its analysis is fresh (same content, format and
+    A log's cached analysis is used when it is fresh (same content, format and
     log type, like upload_utils.get_fresh_cached_analysis) and was written
     after the last change to the facts the conditions name (their fact rules
     and tag sources included). Changes of which rules carry a tag have no
-    timestamp, so they are not noticed. Other logs are 'unchecked'.
+    timestamp, so they are not noticed there.
+
+    With `read_content` (the editor's preview), other logs are read from
+    their content, as find_facts would: only the
+    lines a condition looks at (the matched line's block or section; every
+    line for log scope), when the scan first asks. What was found is kept in
+    Django's cache (`save`) for the next request, for as long as the rules and
+    the facts stay unchanged. A log the `deadline` leaves no time for is
+    'unchecked'.
 
     Tags are not saved with an analysis: a condition's tag is found from the
     rules the analysis credits (their current tags) and its warnings. A line
@@ -92,10 +193,15 @@ class CachedFactCheck:
     by a rule it outranked is missed.
     """
 
-    def __init__(self, specs, rule_set_key, exclude_rule_id=None):
+    def __init__(self, specs, rule_set_key, exclude_rule_id=None, deadline=None, read_content=False):
         self.conditions = conditions_for_specs(specs)
+        # Without `read_content` (the API dry run), logs without a usable
+        # cached analysis stay 'unchecked'.
+        self.read_content = read_content
         self.needs_layout = _needs_layout(specs)
+        self.scopes = {spec.scope for spec in specs}
         self.rule_set_key = rule_set_key
+        self.deadline = deadline
         self.tag_finder = _preview_tag_finder(specs, exclude_rule_id)
         # Block and section conditions on a tag need the tags of each line.
         self.tags_by_line = any(spec.is_tag and spec.scope != RuleCondition.SCOPE_LOG for spec in specs)
@@ -106,35 +212,57 @@ class CachedFactCheck:
             FactTagSource.objects.filter(fact_id__in=fact_ids).aggregate(last=Max('updated_at'))['last'],
         ]
         self.since = max((stamp for stamp in stamps if stamp is not None), default=None)
+        # Facts found from content depend on every rule (tag sources, tags),
+        # so they are kept per rules_version; unknown version: not kept.
+        # Which rules carry a condition's tag (or a tag implying it) can change
+        # without a new rules_version, so the finder's say on them is in the key.
+        rules_version = _current_rules_version()
+        self.cache_prefix = None if rules_version is None else '|'.join([
+            'preview-facts', str(rules_version), rule_set_key, str(exclude_rule_id or ''),
+            condition_key_for(specs), self.since.isoformat() if self.since else '',
+            _tag_finder_digest(self.tag_finder, specs),
+        ])
         self.logs = {}  # upload_id -> (FactIndex, layout or None, line numbers)
+        # The log being scanned, when read from content: (content, log_type,
+        # content_hash). The scan asks about one log at a time, so only the
+        # current one is held, not every log's content.
+        self.pending = {}  # upload_id -> (content, log_type, content_hash)
+        self.content_logs = {}  # upload_id -> _ContentLog, once the scan asked about it
 
     def prepare(self, upload_pk, upload_id, content, content_hash, log_type):
         """Read one log's cached facts, before the scan reaches its lines."""
+        self.pending = {}
+        self._flush_content_logs()
+        if not self._prepare_cached(upload_pk, upload_id, content, content_hash, log_type) and self.read_content:
+            self.pending[upload_id] = (content, log_type, content_hash)
+
+    def _prepare_cached(self, upload_pk, upload_id, content, content_hash, log_type) -> bool:
         row = UploadedLogAnalysis.objects.filter(upload_id=upload_pk, rule_set_key=self.rule_set_key).values_list(
             'payload__facts', 'payload__format', 'payload__log_type', 'source_content_hash', 'updated_at',
             *self._tag_fields(),
         ).first()
         if row is None:
-            return
+            return False
         facts, payload_format, payload_type, source_hash, updated_at = row[:5]
         if source_hash != content_hash or payload_format != ANALYSIS_PAYLOAD_FORMAT:
-            return
+            return False
         if payload_type is None:
             if log_type not in ANALYZED_LOG_TYPES and rule_scope_log_type(log_type):
-                return
+                return False
         elif payload_type != log_type:
-            return
+            return False
         if self.since is not None and updated_at < self.since:
-            return
+            return False
         walked = log_layout.analyzed_lines(content)
         index = FactIndex.from_payload(facts if isinstance(facts, list) else [])
         if self.tag_finder is not None and not self._add_tags(index, row[5:]):
-            return
+            return False
         self.logs[upload_id] = (
             index,
             log_layout.layout(content, log_type) if self.needs_layout else None,
             [item.line_no for item in walked],
         )
+        return True
 
     def _tag_fields(self):
         """What `prepare` also reads of an analysis for tag conditions: the
@@ -175,10 +303,71 @@ class CachedFactCheck:
     def __call__(self, upload_id, index):
         state = self.logs.get(upload_id)
         if state is None:
-            return 'unchecked'
+            return self._check_content(upload_id, index)
         facts, structure, line_nos = state
         holds, _explanation = condition_report(self.conditions, facts, index, structure, line_nos)
         return 'hold' if holds else 'fail'
+
+    def _check_content(self, upload_id, index):
+        """The check of line `index` (None: the whole log) of a log read from
+        its content: its facts found where the conditions look, if time allows."""
+        log = self.content_logs.get(upload_id)
+        if log is None:
+            if upload_id not in self.pending:
+                return 'unchecked'
+            if self.deadline is not None and time.monotonic() > self.deadline:
+                return 'unchecked'
+            content, log_type, content_hash = self.pending[upload_id]
+            buckets = _get_cached_rule_buckets(self.rule_set_key, log_type)
+            cache_key = self._cache_key(content_hash, log_type)
+            cached = cache.get(cache_key) if cache_key else None
+            log = _ContentLog(
+                content, log_type, buckets, self.needs_layout,
+                cached if isinstance(cached, _FreshFacts) else _FreshFacts(),
+                cache_key, finds_facts(buckets, self.tag_finder),
+            )
+            self.content_logs[upload_id] = log
+        wholelog = RuleCondition.SCOPE_LOG in self.scopes
+        for scope in self.scopes:
+            key, lines = log.unit_lines(scope, index)
+            if not log.find(key, lines, wholelog, self.tag_finder, self.deadline):
+                return 'unchecked'
+        holds, _explanation = condition_report(self.conditions, log.fresh.facts, index, log.structure, log.line_nos)
+        return 'hold' if holds else 'fail'
+
+    def _cache_key(self, content_hash, log_type):
+        if self.cache_prefix is None or not content_hash:
+            return None
+        raw = f'{self.cache_prefix}|{content_hash}|{log_type}'
+        return 'preview-facts:' + hashlib.sha256(raw.encode()).hexdigest()
+
+    def _flush_content_logs(self):
+        """Keep what was found in the logs read from content so far, and let
+        them go: the scan has moved on to the next log."""
+        for log in self.content_logs.values():
+            if log.changed and log.cache_key:
+                cache.set(log.cache_key, log.fresh, FRESH_FACTS_CACHE_TTL)
+                log.changed = False
+        self.content_logs = {}
+
+    def save(self):
+        """Keep the facts found from content for the next request."""
+        self._flush_content_logs()
+
+
+def _tag_finder_digest(tag_finder, specs) -> str:
+    """What `tag_finder` says about the tags `specs` name: the rules and
+    warning codes that make each found ('' without a tag condition)."""
+    if tag_finder is None:
+        return ''
+    wanted = {spec.tag_id for spec in specs if spec.is_tag}
+    by_rule = sorted(
+        (rule_id, sorted(tags & wanted)) for rule_id, tags in tag_finder.by_rule.items() if tags & wanted
+    )
+    by_code = sorted(
+        (str(code), sorted(tags & wanted)) for code, tags in tag_finder.by_code.items() if tags & wanted
+    )
+    return hashlib.sha256(repr((by_rule, by_code)).encode()).hexdigest()
 
 
 def _compile_regex(pattern: str):

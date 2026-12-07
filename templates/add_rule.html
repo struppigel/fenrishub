@@ -532,7 +532,6 @@ textarea has no name, so it is never submitted.
                 <div id="ruleConditionRows" class="rule-condition-rows" aria-labelledby="ruleConditionsLabel"></div>
                 <button type="button" id="ruleAddCondition">add condition</button>
                 <div class="rule-option-note" title="block: one entry, e.g. a Spor item with its indented lines or an Addition event; section: the part under a ===== banner">Applies only where all hold. <a href="{% url 'facts' %}">manage facts</a></div>
-                <div class="rule-option-note">A tag is found where a rule with it (or with a tag implying it) decided a line, and for a built-in tag where its warning fired; not by the tag's own log line or centralbox matching.</div>
                 <div id="ruleConditionsNoFacts" class="rule-option-note" hidden>No facts or tags yet: <a href="{% url 'fact_add' %}">create a fact</a> first.</div>
             </div>
             {% endif %}
@@ -1203,11 +1202,11 @@ textarea has no name, so it is never submitted.
         }).filter(Boolean);
     }
 
-    /* Stored logs whose conditions could not be checked: no analysis since the
-     * facts changed. */
+    /* Stored logs whose conditions could not be checked: the time budget ran
+     * out before their facts were found. */
     function uncheckedText(data) {
         const n = data.conditions_unchecked_logs || 0;
-        return n ? ' · ' + n + ' log' + (n === 1 ? '' : 's') + ': conditions not checked (not analyzed since the fact changed)' : '';
+        return n ? ' · ' + n + ' log' + (n === 1 ? '' : 's') + ': conditions not checked (time budget ran out)' : '';
     }
 
     /* The ticked "only on lines parsed as" types, for the previews. */
