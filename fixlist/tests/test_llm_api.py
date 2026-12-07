@@ -69,11 +69,14 @@ def fake_analysis(lines):
 
 
 class ApiTestBase(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.user = make_user('alice')
+        cls.token, cls.raw = ApiToken.issue(cls.user, 'laptop')
+
     def setUp(self):
         cache.clear()
         enable_api()
-        self.user = make_user('alice')
-        self.token, self.raw = ApiToken.issue(self.user, 'laptop')
 
     def api_get(self, name, *args, raw='default', data=None, secure=True, **extra):
         headers = dict(extra)

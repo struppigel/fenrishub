@@ -2488,8 +2488,8 @@ def _rule_test_corpus(scope_pks, hidden, literals, log_type_by_upload=None, fact
     """``(upload_id, content)`` of the logs in `scope_pks`, newest first, minus `hidden`.
 
     `log_type_by_upload` (a dict, optional) is filled with each yielded log's type.
-    `fact_check` (a CachedFactCheck, for a rule with conditions) reads each
-    log's cached facts before the scan reaches its lines.
+    `fact_check` (a CachedFactCheck, for a rule with conditions) is told about
+    each log (its cached facts, or its content) before the scan reaches its lines.
 
     `literals` (or None) prefilter in the database: a log must contain one of
     them, case-insensitively - a superset of what a substring or exact rule
@@ -2560,8 +2560,9 @@ def api_rule_test(request):
     new rule replaced it. Verdicts use the caller's rule set.
 
     A rule with conditions is checked against the facts of each log's cached
-    analysis (the caller's rule set): lines where they fail are not counted,
-    and logs without a fresh analysis are counted unchecked
+    analysis (the caller's rule set), or where that is out of date against the
+    facts found in the log's content: lines where they fail are not counted.
+    Logs the time budget leaves no time to read are counted unchecked
     (`conditions_unchecked_logs`, their log refs marked). compare_rule_id does
     not take rules with conditions.
     """
@@ -2635,7 +2636,9 @@ def api_rule_test(request):
     if dedupe:
         response['duplicates_hidden'] = len(hidden)
 
-    fact_check = CachedFactCheck(rule['conditions'], rule_set_key) if rule['conditions'] else None
+    fact_check = CachedFactCheck(
+        rule['conditions'], rule_set_key, deadline=deadline, read_content=True,
+    ) if rule['conditions'] else None
 
     try:
         if rule['whole_log']:
@@ -2643,6 +2646,8 @@ def api_rule_test(request):
                 patterns, match_type, _rule_test_corpus(scope_pks, hidden, None, fact_check=fact_check),
                 deadline=deadline, line_check=fact_check,
             )
+            if fact_check is not None:
+                fact_check.save()
             response.update(scan)
             response['complete'] = not scan['timed_out']
             return JsonResponse(response)
@@ -2656,6 +2661,8 @@ def api_rule_test(request):
             only_entry_types=rule['only_entry_types'], line_check=fact_check,
             match_unit=rule['match_unit'], log_type_for=log_type_by_upload.get,
         )
+        if fact_check is not None:
+            fact_check.save()
         matches = scan.pop('matches')
         built = build_rule_test_results(
             patterns=patterns,

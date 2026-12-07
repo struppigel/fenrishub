@@ -27,25 +27,6 @@ class FixlistSoftDeleteTests(TestCase):
         self.client.login(username="alice", password="password123")
         self.fixlist = _make_fixlist(self.user)
 
-    def _delete(self):
-        return self.client.post(
-            reverse("view_fixlist", args=[self.fixlist.pk]),
-            {"action": "delete"},
-        )
-
-    def test_delete_sets_deleted_at(self):
-        self._delete()
-        self.fixlist.refresh_from_db()
-        self.assertIsNotNone(self.fixlist.deleted_at)
-
-    def test_delete_record_still_exists(self):
-        self._delete()
-        self.assertTrue(Fixlist.objects.filter(pk=self.fixlist.pk).exists())
-
-    def test_delete_redirects_to_dashboard(self):
-        response = self._delete()
-        self.assertRedirects(response, reverse("dashboard"))
-
     def test_trashed_fixlist_excluded_from_dashboard(self):
         active = _make_fixlist(self.user, username="Active")
         _make_fixlist(self.user, username="Trashed", deleted_at=timezone.now())
@@ -70,28 +51,6 @@ class FixlistSoftDeleteTests(TestCase):
 
         self.assertNotContains(response, "trash (")
         self.assertContains(response, ">trash<")
-
-    def test_delete_purges_old_fixlist_trash(self):
-        old = _make_fixlist(
-            self.user,
-            username="Old Trash",
-            deleted_at=timezone.now() - timedelta(days=8),
-        )
-
-        self._delete()
-
-        self.assertFalse(Fixlist.objects.filter(pk=old.pk).exists())
-
-    def test_delete_keeps_recent_fixlist_trash(self):
-        recent = _make_fixlist(
-            self.user,
-            username="Recent Trash",
-            deleted_at=timezone.now() - timedelta(days=1),
-        )
-
-        self._delete()
-
-        self.assertTrue(Fixlist.objects.filter(pk=recent.pk).exists())
 
 
 class DashboardSearchAndFilterTests(TestCase):

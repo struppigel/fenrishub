@@ -99,7 +99,7 @@ QWX_LINE = (f'HKU\\S-1-5-21-1-2-3-1001\\...\\Run: [Host] => {s.SIDE_HOST} [12345
 CREATED_LINE = f'2026-11-20 04:33 - 2026-11-20 04:33 - 000012345 _____ (Some Developer) {s.SIDE_HOST}'
 
 
-class SporLinksViaFrstTests(TestCase):
+class SporCaseSetup:
     """An FRST&Addition line of qwXyZaB.exe in a case with a Spor 0.3.0 log."""
 
     def setUp(self):
@@ -125,6 +125,8 @@ class SporLinksViaFrstTests(TestCase):
     def spor_lines(self, body, text):
         return {entry['line_no']: entry for entry in body['correlations'][text] if entry['upload_id'] == 'spor-qwx'}
 
+
+class SporLinksViaFrstTests(SporCaseSetup, TestCase):
     def test_every_spor_line_of_the_file_reaches_the_frst_line(self):
         found = self.spor_lines(self.get(), QWX_LINE)
         no = lambda prefix: s.LINES_V4.index(next(t for t in s.LINES_V4 if t.strip().startswith(prefix))) + 1
@@ -163,7 +165,7 @@ class SporLinksViaFrstTests(TestCase):
         self.assertIn(QWX_LINE, [entry['text'] for entry in result['lines'][summary]])
 
 
-class ReviewFixTests(SporLinksViaFrstTests):
+class ReviewFixTests(SporCaseSetup, TestCase):
     """Fixes from the review of the correlation changes (same case as above)."""
 
     def add_log(self, upload_id, log_type, content):

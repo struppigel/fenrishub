@@ -14,13 +14,6 @@ class PriorityDefaultsTests(TestCase):
         invalidate_rule_buckets_cache()
         self.user = make_user("priorityuser")
 
-    def test_default_priority_for_each_match_type(self):
-        self.assertEqual(ClassificationRule.default_priority_for("exact"), 19)
-        self.assertEqual(ClassificationRule.default_priority_for("parsed"), 15)
-        self.assertEqual(ClassificationRule.default_priority_for("filepath"), 11)
-        self.assertEqual(ClassificationRule.default_priority_for("substring"), 7)
-        self.assertEqual(ClassificationRule.default_priority_for("regex"), 3)
-
     def test_save_auto_fills_priority_from_match_type(self):
         rule = make_rule("foo", owner=self.user, match_type=ClassificationRule.MATCH_REGEX)
         self.assertEqual(rule.priority, 3)
@@ -420,3 +413,5 @@ class PriorityMigrationTests(TestCase):
             "script": 3,
             "regex": 3,
         })
+        for match_type, priority in DEFAULT_PRIORITY_BY_MATCH_TYPE.items():
+            self.assertEqual(ClassificationRule.default_priority_for(match_type), priority, match_type)

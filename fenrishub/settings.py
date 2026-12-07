@@ -180,6 +180,11 @@ AUTH_PASSWORD_VALIDATORS = [
     },
 ]
 
+if TESTING:
+    # Tests create users and log in thousands of times; PBKDF2's 600k rounds
+    # (~0.25 s each) were most of the suite's run time.
+    PASSWORD_HASHERS = ['django.contrib.auth.hashers.MD5PasswordHasher']
+
 LANGUAGE_CODE = 'en-us'
 
 TIME_ZONE = 'UTC'

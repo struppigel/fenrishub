@@ -15,7 +15,7 @@ from ..analyzer import (
 from ..fact_service import ConditionSpec
 from ..models import ClassificationRule, Fact, FactRule, FactTagSource, RuleCondition, RuleTag
 from ..rule_sets import resolve_user_rule_set_key
-from ..rule_test_service import CachedFactCheck
+from ..rule_test_service import CachedFactCheck, find_line_facts
 from ..upload_utils import store_cached_analysis
 from .factories import make_uploaded_log
 from .log_analyzer_api_shared import LogAnalyzerApiBaseTestCase
@@ -249,6 +249,48 @@ class PreviewConditionTests(LogAnalyzerApiBaseTestCase):
         # No saved condition or tag source names the tag: no new rules_version.
         rule.tags.add(tag)
         self.assertEqual(self._scan(conditions)["results"], [])
+
+    def _rescan_finds_anew(self, conditions):
+        """Whether a second scan finds facts in the content again (the first
+        one's were not kept for it)."""
+        with patch("fixlist.rule_test_service.find_line_facts", wraps=find_line_facts) as find:
+            data = self._scan(conditions)
+        return find.called, data
+
+    def test_facts_of_fact_rules_survive_other_rule_changes(self):
+        self._stored("never-analyzed", PASTED, analyze=False)
+        self._scan(self._conditions(FORBID, RuleCondition.SCOPE_BLOCK))
+        ClassificationRule.objects.create(owner=self.user, status="C", match_type="substring", source_text="x")
+        invalidate_rule_buckets_cache()  # as saving a rule does: a new rules_version
+        found_anew, _data = self._rescan_finds_anew(self._conditions(FORBID, RuleCondition.SCOPE_BLOCK))
+        self.assertFalse(found_anew)
+
+    def test_a_deleted_fact_rule_is_noticed(self):
+        self._stored("never-analyzed", PASTED, analyze=False)
+        self.assertEqual(self._scan(self._conditions(FORBID))["results"], [])
+        self.fact_rule.delete()
+        invalidate_rule_buckets_cache()
+        # Kept facts would still forbid the line.
+        self.assertEqual(len(self._scan(self._conditions(FORBID))["results"]), 1)
+
+    def test_facts_with_tag_sources_follow_every_rule_change(self):
+        FactTagSource.objects.create(fact=self.fact, tag=RuleTag.objects.create(name="NVIDIA"))
+        self._stored("never-analyzed", PASTED, analyze=False)
+        self._scan(self._conditions(FORBID))
+        ClassificationRule.objects.create(owner=self.user, status="C", match_type="substring", source_text="x")
+        invalidate_rule_buckets_cache()
+        found_anew, _data = self._rescan_finds_anew(self._conditions(FORBID))
+        self.assertTrue(found_anew)
+
+    def test_tag_conditions_follow_every_rule_change(self):
+        tag = RuleTag.objects.create(name="NVIDIA")
+        conditions = [{"tag_id": tag.pk, "polarity": FORBID, "scope": RuleCondition.SCOPE_LOG}]
+        self._stored("never-analyzed", PASTED, analyze=False)
+        self._scan(conditions)
+        ClassificationRule.objects.create(owner=self.user, status="C", match_type="substring", source_text="x")
+        invalidate_rule_buckets_cache()
+        found_anew, _data = self._rescan_finds_anew(conditions)
+        self.assertTrue(found_anew)
 
     def test_logs_past_the_time_budget_are_unchecked(self):
         log = self._stored("never-analyzed", PASTED, analyze=False)

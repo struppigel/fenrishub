@@ -1261,6 +1261,12 @@ def _load_fact_sources(buckets, rule_set_key, log_type, exclusions):
         fact_buckets = _new_buckets(exclusions)
         _index_rules(fact_buckets, fact_rules, require_status=False, filepath_fallback=False)
     buckets["__facts"] = fact_buckets
+    # What each fact's rules in these buckets are, as of when they were saved:
+    # rule previews key facts found from a log's content by it.
+    stamps = {}
+    for rule in fact_rules:
+        stamps.setdefault(rule.fact_id, []).append((rule.pk, rule.updated_at.isoformat() if rule.updated_at else ''))
+    buckets["__fact_rule_stamps"] = {fact_id: tuple(sorted(items)) for fact_id, items in stamps.items()}
 
     by_rule = {}
     sources = list(FactTagSource.objects.values_list(

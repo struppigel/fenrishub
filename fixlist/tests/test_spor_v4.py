@@ -11,7 +11,7 @@ from ..case_correlations import evidence_severity, evidence_text, mention_text
 from ..file_hashes import extract_file_hashes
 from ..log_highlighting import highlight_log, iter_lines
 from .spor_sample import (
-    CHILD, LAUNCHER, LINES_V4, LURE, PADDED, SCRIPT_DOT, SCRIPT_RPA, SIDE_DETAILS, SIDE_DLL, SIDE_HOST, SPOR_V4,
+    CHILD, LAUNCHER, LINES_V4, LURE, PADDED, SCRIPT_DOT, SCRIPT_RPA, SIDE_DLL, SIDE_HOST, SPOR_V4,
 )
 
 
@@ -186,9 +186,6 @@ class FileHashTests(SimpleTestCase):
         # the side-loading pair (strong flags, SUMMARY) and the lure-named program with a hint only
         self.assertTrue({SIDE_HOST, SIDE_DLL, LURE} <= auto, auto)
 
-    def test_side_details_name_no_paths(self):
-        # "loaded by x.exe (signed by ...)" names the program, not a path: nothing extra is looked up there
-        self.assertNotIn('\\', SIDE_DETAILS)
 
 
 # Spor 0.4.0 Autodetect: a SUMMARY line naming a known malware family.

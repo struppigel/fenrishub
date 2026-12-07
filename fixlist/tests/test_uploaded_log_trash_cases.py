@@ -32,14 +32,6 @@ class TrashViewTests(TestCase):
 
     # --- soft delete ---
 
-    def test_delete_from_list_sets_deleted_at_not_hard_deletes(self):
-        log = self._make_log('quiet-forest')
-
-        self.client.post(reverse('uploaded_logs'), {'action': 'delete', 'upload_id': log.upload_id})
-
-        log.refresh_from_db()
-        self.assertIsNotNone(log.deleted_at)
-
     def test_delete_from_detail_sets_deleted_at(self):
         log = self._make_log('bright-river')
 

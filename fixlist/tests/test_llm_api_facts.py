@@ -323,12 +323,14 @@ class RuleTestWithFactsTests(FactApiBase):
         self.assertEqual(body['conditions_unchecked_logs'], 0)
         self.assertEqual(body['rule']['conditions'], 1)
 
-    def test_logs_without_a_cached_analysis_are_unchecked(self):
+    def test_logs_without_a_cached_analysis_are_checked_from_their_content(self):
         self.stored('never-analyzed', TARGET, analyze=False)
+        self.stored('never-analyzed-nvidia', WITH_NVIDIA, analyze=False)
         body = self.dry_run(conditions=[{'fact_id': self.fact.pk, 'polarity': 'forbid'}])
-        self.assertEqual(body['conditions_unchecked_logs'], 1)
+        self.assertEqual(body['conditions_unchecked_logs'], 0)
         [sample] = body['untrusted_sample']
-        self.assertEqual(sample['logs'][0]['conditions'], 'unchecked')
+        self.assertEqual([ref['upload_id'] for ref in sample['logs']], ['never-analyzed'])
+        self.assertNotIn('conditions', sample['logs'][0])
 
     def test_without_conditions_every_log_counts(self):
         self.stored('with-nvidia', WITH_NVIDIA)

@@ -23,12 +23,15 @@ TASK_LINE = (
 
 
 class RuleApiBase(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.user = make_user('alice')
+        _token, cls.raw = ApiToken.issue(cls.user, 'laptop')
+
     def setUp(self):
         cache.clear()
         enable_api()
         invalidate_rule_buckets_cache()
-        self.user = make_user('alice')
-        _token, self.raw = ApiToken.issue(self.user, 'laptop')
 
     def post(self, name, body):
         return self.client.post(

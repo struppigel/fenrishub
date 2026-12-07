@@ -179,13 +179,15 @@ class CachedFactCheck:
     and tag sources included). Changes of which rules carry a tag have no
     timestamp, so they are not noticed there.
 
-    With `read_content` (the editor's preview), other logs are read from
-    their content, as find_facts would: only the
-    lines a condition looks at (the matched line's block or section; every
-    line for log scope), when the scan first asks. What was found is kept in
-    Django's cache (`save`) for the next request, for as long as the rules and
-    the facts stay unchanged. A log the `deadline` leaves no time for is
-    'unchecked'.
+    With `read_content`, other logs are read from their content, as
+    find_facts would: only the lines a condition looks at (the matched line's
+    block or section; every line for log scope), when the scan first asks.
+    What was found is kept in Django's cache (`save`) for the next request.
+    Facts that only fact rules find are kept while those fact rules (and the
+    parsed file path exclusions) stay unchanged; facts that classification
+    rules can find (tag conditions, facts with tag sources) only while no rule
+    changes at all (rules_version). A log the `deadline` leaves no time for
+    is 'unchecked'.
 
     Tags are not saved with an analysis: a condition's tag is found from the
     rules the analysis credits (their current tags) and its warnings. A line
@@ -212,16 +214,23 @@ class CachedFactCheck:
             FactTagSource.objects.filter(fact_id__in=fact_ids).aggregate(last=Max('updated_at'))['last'],
         ]
         self.since = max((stamp for stamp in stamps if stamp is not None), default=None)
-        # Facts found from content depend on every rule (tag sources, tags),
-        # so they are kept per rules_version; unknown version: not kept.
-        # Which rules carry a condition's tag (or a tag implying it) can change
-        # without a new rules_version, so the finder's say on them is in the key.
-        rules_version = _current_rules_version()
+        self.fact_ids = sorted(set(fact_ids))
+        # Facts found from content by classification rules (tag conditions,
+        # tag sources) depend on every rule, so they are kept per
+        # rules_version; unknown version: not kept. Which rules carry a
+        # condition's tag (or a tag implying it) can change without a new
+        # rules_version, so the finder's say on them is in the key too. Facts
+        # found by fact rules alone are keyed by those rules (see _cache_key).
+        self.uses_rules = self.tag_finder is not None or FactTagSource.objects.filter(
+            fact_id__in=fact_ids,
+        ).exists()
+        rules_version = _current_rules_version() if self.uses_rules else 'facts-only'
         self.cache_prefix = None if rules_version is None else '|'.join([
             'preview-facts', str(rules_version), rule_set_key, str(exclude_rule_id or ''),
             condition_key_for(specs), self.since.isoformat() if self.since else '',
             _tag_finder_digest(self.tag_finder, specs),
         ])
+        self._fact_rules_digest = {}  # log type -> digest of the fact rules in its buckets
         self.logs = {}  # upload_id -> (FactIndex, layout or None, line numbers)
         # The log being scanned, when read from content: (content, log_type,
         # content_hash). The scan asks about one log at a time, so only the
@@ -319,7 +328,7 @@ class CachedFactCheck:
                 return 'unchecked'
             content, log_type, content_hash = self.pending[upload_id]
             buckets = _get_cached_rule_buckets(self.rule_set_key, log_type)
-            cache_key = self._cache_key(content_hash, log_type)
+            cache_key = self._cache_key(content_hash, log_type, buckets)
             cached = cache.get(cache_key) if cache_key else None
             log = _ContentLog(
                 content, log_type, buckets, self.needs_layout,
@@ -335,11 +344,25 @@ class CachedFactCheck:
         holds, _explanation = condition_report(self.conditions, log.fresh.facts, index, log.structure, log.line_nos)
         return 'hold' if holds else 'fail'
 
-    def _cache_key(self, content_hash, log_type):
+    def _cache_key(self, content_hash, log_type, buckets):
         if self.cache_prefix is None or not content_hash:
             return None
         raw = f'{self.cache_prefix}|{content_hash}|{log_type}'
+        if not self.uses_rules:
+            raw += '|' + self._fact_rules_digest_for(log_type, buckets)
         return 'preview-facts:' + hashlib.sha256(raw.encode()).hexdigest()
+
+    def _fact_rules_digest_for(self, log_type, buckets):
+        """What finds the condition's facts in `buckets` (of `log_type`):
+        their fact rules as saved, and the parsed file path exclusions."""
+        digest = self._fact_rules_digest.get(log_type)
+        if digest is None:
+            stamps = buckets.get("__fact_rule_stamps") or {}
+            exclusions = sorted(map(str, buckets.get("__parsed_filepath_exclusions") or ()))
+            raw = repr(([(fact_id, stamps.get(fact_id, ())) for fact_id in self.fact_ids], exclusions))
+            digest = hashlib.sha256(raw.encode()).hexdigest()
+            self._fact_rules_digest[log_type] = digest
+        return digest
 
     def _flush_content_logs(self):
         """Keep what was found in the logs read from content so far, and let

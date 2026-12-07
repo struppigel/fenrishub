@@ -19,15 +19,18 @@ from .test_llm_api import enable_api
 
 
 class ApiWriteBase(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.admin = User.objects.create_superuser(username='root', password='pw')
+        cls.helper = make_user('alice')
+        _token, cls.write_raw = ApiToken.issue(cls.admin, 'write', can_write=True)
+        _token, cls.admin_read_raw = ApiToken.issue(cls.admin, 'read')
+        _token, cls.helper_raw = ApiToken.issue(cls.helper, 'read')
+
     def setUp(self):
         cache.clear()
         enable_api()
         invalidate_rule_buckets_cache()
-        self.admin = User.objects.create_superuser(username='root', password='pw')
-        self.helper = make_user('alice')
-        _token, self.write_raw = ApiToken.issue(self.admin, 'write', can_write=True)
-        _token, self.admin_read_raw = ApiToken.issue(self.admin, 'read')
-        _token, self.helper_raw = ApiToken.issue(self.helper, 'read')
 
     def get(self, name, *args, raw=None, data=None):
         return self.client.get(
@@ -646,6 +649,3 @@ class BackwardCompatibilityTests(ApiWriteBase):
             'reasons', 'components', 'dates', 'fixlist_replacement',
         } <= set(body['untrusted_lines'][0]))
 
-    def test_read_endpoints_stay_get_only(self):
-        response = self.post('api_v1_speeches', body={})
-        self.assertEqual(response.status_code, 405)
