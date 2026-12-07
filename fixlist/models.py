@@ -1,6 +1,6 @@
 from django.db import IntegrityError, models, transaction
-from django.db.models import Q
-from django.db.models.functions import Lower
+from django.db.models import F, Q
+from django.db.models.functions import MD5, Lower
 from django.db.models.signals import post_delete, post_save, pre_delete, pre_save
 from django.contrib.auth.models import User
 from django.core.exceptions import ValidationError
@@ -681,8 +681,15 @@ class ClassificationRule(RuleMatcherBase):
 
     class Meta:
         ordering = ['-priority', 'status', 'match_type', 'source_text']
-        unique_together = ('owner', 'status', 'match_type', 'source_text', 'whole_log', 'condition_key', 'match_unit')
         constraints = [
+            # Unique on the source's MD5, not the text: a PostgreSQL btree entry
+            # holds at most ~2.7 KB, so long scripts could not be saved.
+            models.UniqueConstraint(
+                F('owner'), F('status'), F('match_type'), MD5('source_text'),
+                F('whole_log'), F('condition_key'), F('match_unit'),
+                name='unique_classification_rule_source_md5',
+                violation_error_message='An identical rule (same owner, status, match type, source text, scope, conditions, and match unit) already exists.',
+            ),
             models.CheckConstraint(
                 check=Q(priority__gte=PRIORITY_MIN) & Q(priority__lte=PRIORITY_MAX),
                 name='classificationrule_priority_range',
@@ -955,7 +962,14 @@ class FactRule(RuleMatcherBase):
 
     class Meta:
         ordering = ['match_type', 'source_text']
-        unique_together = ('owner', 'fact', 'match_type', 'source_text', 'whole_log')
+        constraints = [
+            # Unique on the source's MD5, not the text (see ClassificationRule).
+            models.UniqueConstraint(
+                F('owner'), F('fact'), F('match_type'), MD5('source_text'), F('whole_log'),
+                name='unique_fact_rule_source_md5',
+                violation_error_message='A fact rule with this fact, match type, and source text already exists.',
+            ),
+        ]
 
     def __str__(self):
         owner_name = self.owner.username if self.owner_id else 'unknown'

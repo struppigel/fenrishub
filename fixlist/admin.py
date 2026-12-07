@@ -465,7 +465,7 @@ class ClassificationRuleAdmin(admin.ModelAdmin):
             suffix = '' if len(skipped_conflicts) <= 5 else ' (…)'
             parts.append(
                 f'Skipped {len(skipped_conflicts)} due to '
-                f'(owner, status, match_type, source_text) collision: {examples}{suffix}'
+                f'collision with an existing rule: {examples}{suffix}'
             )
         level = (
             messages.WARNING

@@ -30,7 +30,7 @@ def _make_parsed_rule(owner, **overrides):
     }
     base.update(overrides)
     # source_text must be unique per (owner, status, match_type) due to
-    # unique_together — generate one per rule unless an override was given.
+    # the rule's unique constraint, so generate one per rule unless an override was given.
     if base["source_text"] == "ignored-for-comparison":
         base["source_text"] = f"src-{base['filepath']}-{id(overrides)}"
     return ClassificationRule.objects.create(**base)
@@ -63,7 +63,7 @@ class FindRuleDuplicatesTests(TestCase):
 
     def test_two_identical_parsed_entry_rules_form_one_group(self):
         r1 = _make_parsed_rule(self.alice)
-        r2 = _make_parsed_rule(self.bob)  # different owner avoids unique_together
+        r2 = _make_parsed_rule(self.bob)  # different owner avoids the unique constraint
         groups = find_rule_duplicates(_all_rules())
         self.assertEqual(len(groups), 1)
         self.assertEqual({r.id for r in groups[0]}, {r1.id, r2.id})
