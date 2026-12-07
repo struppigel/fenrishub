@@ -17,6 +17,7 @@ from .analyzer import (
     _BLOCK_REGEX_FLAGS,
     _FILEPATH_FALLBACK_EFFECTIVE_PRIORITY,
     _current_rules_version,
+    _get_cached_fact_buckets,
     _get_cached_rule_buckets,
     condition_report,
     conditions_for_specs,
@@ -325,7 +326,7 @@ class CachedFactCheck:
             if self.deadline is not None and time.monotonic() > self.deadline:
                 return 'unchecked'
             content, log_type, content_hash = self.pending[upload_id]
-            buckets = _get_cached_rule_buckets(self.rule_set_key, log_type)
+            buckets = self._buckets(log_type)
             cache_key = self._cache_key(content_hash, log_type, buckets)
             cached = cache.get(cache_key) if cache_key else None
             log = _ContentLog(
@@ -341,6 +342,21 @@ class CachedFactCheck:
                 return 'unchecked'
         holds, _explanation = condition_report(self.conditions, log.fresh.facts, index, log.structure, log.line_nos)
         return 'hold' if holds else 'fail'
+
+    def _buckets(self, log_type):
+        """What finds the conditions' facts in a log of `log_type`: the whole
+        rule set where classification rules can find them (tags), else its
+        fact rules alone, which compile in a moment instead of seconds."""
+        load = _get_cached_rule_buckets if self.uses_rules else _get_cached_fact_buckets
+        return load(self.rule_set_key, log_type)
+
+    def warm(self, log_types):
+        """Load (or find cached) what logs of `log_types` are read with. Call it
+        before the scan's time budget starts: after a restart or a saved rule
+        the loading would use the budget up before a single log was checked."""
+        if self.read_content:
+            for log_type in set(log_types):
+                self._buckets(log_type)
 
     def _cache_key(self, content_hash, log_type, buckets):
         if self.cache_prefix is None or not content_hash:
@@ -926,9 +942,10 @@ def scan_logs_for_rule_matches(
     names each log's type, so Spor logs are read as the analyzer reads them.
 
     ``line_check(upload_id, index)`` (a rule with conditions) answers 'hold',
-    'fail' or 'unchecked' for the analyzed line ``index`` of a log: failing
-    occurrences are not counted, unchecked ones are counted with their log
-    ref flagged, and ``conditions_unchecked_logs`` counts the logs concerned.
+    'fail' or 'unchecked' for the analyzed line ``index`` of a log: only
+    occurrences where they hold are listed and counted. Unchecked ones (no
+    time left to find the log's facts) may be wrong hits, so they are left out
+    too; ``conditions_unchecked_logs`` counts the logs concerned.
     The lines are then walked like the analyzer walks them
     (log_layout.analyzed_lines), so the indexes and line numbers agree.
 
@@ -1016,10 +1033,10 @@ def scan_logs_for_rule_matches(
                 if not _line_types_allow(only_entry_types, line, features):
                     continue
             check = line_check(upload_id, index) if line_check is not None else 'hold'
-            if check == 'fail':
+            if check != 'hold':
+                if check == 'unchecked':
+                    unchecked_logs.add(upload_id)
                 continue
-            if check == 'unchecked':
-                unchecked_logs.add(upload_id)
 
             entry = found.get(line)
             if entry is None:
@@ -1044,10 +1061,7 @@ def scan_logs_for_rule_matches(
             line_hits += 1
             entry['log_count'] += 1
             if len(entry['logs']) < LOG_REFS_PER_LINE:
-                ref = {'upload_id': upload_id, 'line_number': line_number}
-                if check == 'unchecked':
-                    ref['conditions'] = 'unchecked'
-                entry['logs'].append(ref)
+                entry['logs'].append({'upload_id': upload_id, 'line_number': line_number})
 
         if matched_here:
             logs_matched += 1
@@ -1070,7 +1084,8 @@ def scan_logs_for_wholelog_matches(patterns: list, match_type: str, logs, *, dea
                                    line_check=None) -> dict:
     """Run a whole-log alert rule over stored logs and list the ones it fires on.
     ``line_check`` (see scan_logs_for_rule_matches, index None: the whole log)
-    leaves out the logs where the rule's conditions fail."""
+    leaves out the logs where the rule's conditions fail or were not checked
+    (counted in ``conditions_unchecked_logs``)."""
     matched_logs = []
     logs_scanned = 0
     timed_out = False
@@ -1087,13 +1102,11 @@ def scan_logs_for_wholelog_matches(patterns: list, match_type: str, logs, *, dea
             script_error = result['script_error']
         if result['matched']:
             check = line_check(upload_id, None) if line_check is not None else 'hold'
-            if check == 'fail':
+            if check != 'hold':
+                if check == 'unchecked':
+                    unchecked_logs += 1
                 continue
-            entry = {'upload_id': upload_id, 'match_count': len(result['match_ranges'] or [])}
-            if check == 'unchecked':
-                entry['conditions'] = 'unchecked'
-                unchecked_logs += 1
-            matched_logs.append(entry)
+            matched_logs.append({'upload_id': upload_id, 'match_count': len(result['match_ranges'] or [])})
 
     return {
         'whole_log': True,

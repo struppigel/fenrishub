@@ -1029,8 +1029,6 @@ textarea has no name, so it is never submitted.
         result.logs.forEach(function (ref, i) {
             if (i) row.appendChild(document.createTextNode(', '));
             row.appendChild(buildLogLink(ref.upload_id, ref.line_number));
-            /* No analysis since the facts changed: the conditions are unknown there. */
-            if (ref.conditions === 'unchecked') row.appendChild(document.createTextNode(' (not checked)'));
         });
         const more = result.log_count - result.logs.length;
         if (more > 0) row.appendChild(document.createTextNode(' and ' + more + ' more'));
@@ -1108,9 +1106,6 @@ textarea has no name, so it is never submitted.
                     if (log.match_count) {
                         row.appendChild(document.createTextNode(
                             log.match_count + ' match' + (log.match_count === 1 ? '' : 'es')));
-                    }
-                    if (log.conditions === 'unchecked') {
-                        row.appendChild(document.createTextNode(' (conditions not checked)'));
                     }
                     output.appendChild(row);
                 });
@@ -1209,11 +1204,11 @@ textarea has no name, so it is never submitted.
         }).filter(Boolean);
     }
 
-    /* Stored logs whose conditions could not be checked: the time budget ran
-     * out before their facts were found. */
+    /* Stored logs whose conditions could not be checked (the time budget ran
+     * out before their facts were found): their matches are not listed. */
     function uncheckedText(data) {
         const n = data.conditions_unchecked_logs || 0;
-        return n ? ' · ' + n + ' log' + (n === 1 ? '' : 's') + ': conditions not checked (time budget ran out)' : '';
+        return n ? ' · ' + n + ' log' + (n === 1 ? '' : 's') + ' left out: conditions not checked in time' : '';
     }
 
     /* The ticked "only on lines parsed as" types, for the previews. */

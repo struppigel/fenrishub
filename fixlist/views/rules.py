@@ -1608,14 +1608,18 @@ def test_rule_logs_api(request):
     )
     # Each matched line's existing verdict uses the rules of its log's type.
     log_type_by_upload = {}
-    deadline = time.monotonic() + LOG_PREVIEW_TIME_BUDGET_S
     # A rule with conditions: checked against the facts of each log's cached
     # analysis (the viewer's rule set), or found from the log's content where
     # that is out of date; logs the time budget leaves no time for are unchecked.
     fact_check = CachedFactCheck(
-        rule['conditions'], resolve_user_rule_set_key(request.user), rule['exclude_rule_id'], deadline=deadline,
-        read_content=True,
+        rule['conditions'], resolve_user_rule_set_key(request.user), rule['exclude_rule_id'], read_content=True,
     ) if rule['conditions'] else None
+    if fact_check is not None:
+        # Before the clock starts: what finds the facts in a log's content.
+        fact_check.warm(logs.order_by('-created_at').values_list('log_type', flat=True)[:LOG_PREVIEW_MAX_LOGS])
+    deadline = time.monotonic() + LOG_PREVIEW_TIME_BUDGET_S
+    if fact_check is not None:
+        fact_check.deadline = deadline
 
     def corpus():
         for upload_pk, upload_id, content, log_type, content_hash in rows:

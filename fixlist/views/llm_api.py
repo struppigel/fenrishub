@@ -2684,8 +2684,9 @@ def api_rule_test(request):
     A rule with conditions is checked against the facts of each log's cached
     analysis (the caller's rule set), or where that is out of date against the
     facts found in the log's content: lines where they fail are not counted.
-    Logs the time budget leaves no time to read are counted unchecked
-    (`conditions_unchecked_logs`, their log refs marked). compare_rule_id does
+    Lines in logs the time budget leaves no time to read are not counted
+    either (they may be wrong hits); `conditions_unchecked_logs` says how many
+    logs that left out. compare_rule_id does
     not take rules with conditions.
     """
     payload, rule, error_response = _read_rule_test_payload(request)
@@ -2735,7 +2736,13 @@ def api_rule_test(request):
     scope_pks = list(scoped.order_by('-created_at', '-pk').values_list('pk', flat=True)[:max_logs])
     logs_in_scope = len([pk for pk in scope_pks if pk not in hidden])
     rule_set_key = resolve_user_rule_set_key(request.user)
+    fact_check = CachedFactCheck(rule['conditions'], rule_set_key, read_content=True) if rule['conditions'] else None
+    if fact_check is not None:
+        # Before the clock starts: what finds the facts in a log's content.
+        fact_check.warm(UploadedLog.objects.filter(pk__in=scope_pks).values_list('log_type', flat=True))
     deadline = time.monotonic() + RULE_TEST_TIME_BUDGET_S
+    if fact_check is not None:
+        fact_check.deadline = deadline
 
     response = {
         'rule': {
@@ -2757,10 +2764,6 @@ def api_rule_test(request):
     }
     if dedupe:
         response['duplicates_hidden'] = len(hidden)
-
-    fact_check = CachedFactCheck(
-        rule['conditions'], rule_set_key, deadline=deadline, read_content=True,
-    ) if rule['conditions'] else None
 
     try:
         if rule['whole_log']:

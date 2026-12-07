@@ -1065,6 +1065,36 @@ def _get_cached_rule_buckets(rule_set_key: str = SHARED_RULE_SET_KEY, log_type: 
     return buckets
 
 
+def _get_cached_fact_buckets(rule_set_key: str = SHARED_RULE_SET_KEY, log_type: str | None = None):
+    """Buckets that find only the facts of fact rules (_load_fact_buckets),
+    cached like _get_cached_rule_buckets and dropped with them."""
+    version = _current_rules_version()
+    now = time.monotonic()
+    cache_key = (rule_set_key, rule_scope_log_type(log_type), '__facts_only')
+    entry = _rule_buckets_cache.get(cache_key)
+    if entry is not None and (now - entry[1]) < _RULE_BUCKETS_CACHE_TTL and entry[2] == version:
+        return entry[0]
+    buckets = _load_fact_buckets(rule_set_key, log_type)
+    _rule_buckets_cache[cache_key] = (buckets, now, version)
+    return buckets
+
+
+def _load_fact_buckets(rule_set_key: str = SHARED_RULE_SET_KEY, log_type: str | None = None):
+    """A rule set's buckets with its fact rules alone: no classification rules,
+    so no tag source can find a fact. Enough for find_facts where the facts
+    asked about have fact rules only (rule previews); compiled in a moment,
+    while the whole rule set takes seconds."""
+    exclusions = _load_parsed_filepath_exclusions()
+    buckets = _new_buckets(exclusions)
+    buckets["__conditional"] = None
+    buckets["__rule_conditions"] = {}
+    buckets["__conditions_need_layout"] = False
+    buckets["__conditions_use_tags"] = False
+    _load_fact_sources(buckets, rule_set_key, log_type, exclusions)
+    buckets["__fact_tag_sources"] = {}
+    return buckets
+
+
 def _warm_rule_buckets(rule_set_key: str = SHARED_RULE_SET_KEY, log_type: str | None = None) -> float:
     """Load a rule set's buckets into the cache unless current ones are there.
     The seconds the load took; 0.0 when the cached buckets were used (the

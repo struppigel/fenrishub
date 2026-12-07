@@ -3,13 +3,14 @@ text as one small log, stored logs from the facts of their cached analysis or,
 where that is out of date, from their content."""
 
 import json
+import time
 from unittest.mock import patch
 
 from django.core.cache import cache
 from django.urls import reverse
 
 from ..analyzer import (
-    _load_rule_buckets, analyze_log_text, condition_report, conditions_for_specs, find_facts,
+    _load_fact_buckets, _load_rule_buckets, analyze_log_text, condition_report, conditions_for_specs, find_facts,
     invalidate_rule_buckets_cache,
 )
 from ..fact_service import ConditionSpec
@@ -300,6 +301,74 @@ class PreviewConditionTests(LogAnalyzerApiBaseTestCase):
         check.prepare(log.pk, log.upload_id, log.content, log.content_hash, log.log_type)
         self.assertEqual(check("never-analyzed", 1), "unchecked")
         check.save()  # nothing found, nothing kept
+
+    def test_loading_the_rules_does_not_use_up_the_time_budget(self):
+        # After a restart or a saved rule the rules are compiled anew: before the clock starts.
+        self._stored("never-analyzed", PASTED, analyze=False)
+        invalidate_rule_buckets_cache()
+        load = _load_fact_buckets
+
+        def slow_load(*args, **kwargs):
+            time.sleep(0.3)
+            return load(*args, **kwargs)
+
+        with patch("fixlist.analyzer._load_fact_buckets", slow_load), \
+                patch("fixlist.views.rules.LOG_PREVIEW_TIME_BUDGET_S", 0.2):
+            data = self._scan(self._conditions(REQUIRE))
+        self.assertEqual(data["conditions_unchecked_logs"], 0)
+        self.assertEqual([[ref["upload_id"] for ref in result["logs"]] for result in data["results"]],
+                         [["never-analyzed"]])
+
+    def test_facts_of_fact_rules_alone_are_found_without_the_classification_rules(self):
+        # Compiling every classification rule takes seconds; fact rules alone a moment.
+        log = self._stored("never-analyzed", PASTED, analyze=False)
+        invalidate_rule_buckets_cache()
+        check = CachedFactCheck([ConditionSpec(self.fact.pk, REQUIRE, RuleCondition.SCOPE_LOG)], "shared",
+                                read_content=True)
+        with patch("fixlist.analyzer._load_rule_buckets") as full_load:
+            check.warm([log.log_type])
+            check.prepare(log.pk, log.upload_id, log.content, log.content_hash, log.log_type)
+            self.assertEqual(check("never-analyzed", 2), "hold")
+        full_load.assert_not_called()
+
+    def test_facts_with_tag_sources_still_read_the_classification_rules(self):
+        FactTagSource.objects.create(fact=self.fact, tag=RuleTag.objects.create(name="NVIDIA"))
+        check = CachedFactCheck([ConditionSpec(self.fact.pk, REQUIRE, RuleCondition.SCOPE_LOG)], "shared",
+                                read_content=True)
+        invalidate_rule_buckets_cache()
+        with patch("fixlist.analyzer._load_rule_buckets", wraps=_load_rule_buckets) as full_load:
+            check.warm(["FRST&Addition"])
+        full_load.assert_called_once()
+
+    def test_unchecked_lines_are_left_out(self):
+        # Possibly wrong hits: only lines whose conditions were checked and hold are listed.
+        self._stored("checked", TARGET, analyze=False)
+        self._stored("unchecked", TARGET + "\n" + TARGET.replace("upd.exe", "upd.exe "), analyze=False)
+
+        def check(_self, upload_id, _index):
+            return "unchecked" if upload_id == "unchecked" else "hold"
+
+        with patch.object(CachedFactCheck, "__call__", check):
+            data = self._scan(self._conditions(REQUIRE))
+        self.assertEqual([[ref["upload_id"] for ref in result["logs"]] for result in data["results"]], [["checked"]])
+        self.assertEqual((data["logs_matched"], data["line_hits"], data["distinct_lines"]), (1, 1, 1))
+        self.assertEqual(data["conditions_unchecked_logs"], 1)
+
+    def test_unchecked_logs_are_left_out_of_whole_log_results(self):
+        self._stored("checked", TARGET, analyze=False)
+        self._stored("unchecked", TARGET, analyze=False)
+
+        def check(_self, upload_id, _index):
+            return "unchecked" if upload_id == "unchecked" else "hold"
+
+        with patch.object(CachedFactCheck, "__call__", check):
+            response = self.client.post(reverse("test_rule_logs_api"), data=json.dumps({
+                "source_text": "upd\\.exe", "status": B, "match_type": "regex", "whole_log": True,
+                "conditions": self._conditions(REQUIRE),
+            }), content_type="application/json")
+        data = response.json()
+        self.assertEqual([log["upload_id"] for log in data["logs"]], ["checked"])
+        self.assertEqual((data["logs_matched"], data["conditions_unchecked_logs"]), (1, 1))
 
     def test_without_conditions_the_scan_is_unchanged(self):
         self._stored("with-nvidia", PASTED, analyze=False)
