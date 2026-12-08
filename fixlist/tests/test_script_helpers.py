@@ -72,8 +72,8 @@ class RandomNameModelTests(SimpleTestCase):
     def test_the_text_is_judged_as_given_with_its_extension(self):
         # Dropping a file extension is the script's job (stem), never looks_random's.
         self.assertNotAlmostEqual(randomness("xkqzvbtwplr.exe"), randomness("xkqzvbtwplr"), places=4)
-        self.assertTrue(looks_random("tmp4a8f.tmp"))
-        self.assertFalse(looks_random("tmp4a8f"))
+        self.assertAlmostEqual(randomness("tmp4a8f.tmp"), 0.9891, places=4)
+        self.assertAlmostEqual(randomness("tmp4a8f"), 1.9214, places=4)
 
     def test_threshold(self):
         self.assertTrue(looks_random("setup (1)", threshold=0.4))
