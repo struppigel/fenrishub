@@ -2362,7 +2362,7 @@ def _collect_match_groups_for_line(line: str, buckets, features: LineFeatures | 
         groups["substring"].append((rule, f'found substring "{rule.source_text}"', "substring"))
 
     for rule, code in buckets[ClassificationRule.MATCH_SCRIPT]:
-        matched, _error = script_matcher.run_script(code, line)
+        matched, _error = script_matcher.run_script(code, line, features=features)
         if matched:
             groups["script"].append((rule, "matched script", "script"))
 

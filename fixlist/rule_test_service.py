@@ -574,7 +574,7 @@ def _match_line(pattern: dict, match_type: str, line: str, features=None) -> dic
             outcome['parsed'] = {'filepath': line_path, 'normalized_filepath': line_norm}
 
     elif match_type == 'script':
-        matched, error = script_matcher.run_script(pattern['script_code'], line)
+        matched, error = script_matcher.run_script(pattern['script_code'], line, features=features)
         outcome['matched'] = matched
         outcome['script_error'] = error
 

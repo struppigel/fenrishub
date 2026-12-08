@@ -434,7 +434,7 @@ textarea has no name, so it is never submitted.
                 <textarea id="ruleSourceText" name="source_text" placeholder="{% if editing %}The line or pattern this rule matches.{% else %}One pattern per line. All lines share the status, match type, priority, and description above.{% endif %}" required>{{ form_source_text }}</textarea>
                 {% if editing %}<div id="ruleMultilineWarning" class="regex-warning" style="display: none; margin-top: 6px; margin-bottom: 0;"></div>{% endif %}
                 <div id="ruleScriptHelp" style="display: none; font-size: 11px; color: var(--la-text-neutral); margin-top: 4px;">
-                    Python snippet (one rule). <code>line</code> holds the log line as a string and the <code>re</code> module is available; set <code>result</code> to a truthy value or <code>"MATCH"</code> to flag a match. <code>import</code>, file, and network access are blocked.
+                    Python snippet (one rule). <code>line</code> holds the log line as a string and the <code>re</code> module is available; set <code>result</code> to a truthy value or <code>"MATCH"</code> to flag a match. <code>import</code>, file, and network access are blocked. Helpers about the parsed line: <code>filepath()</code>, <code>filepaths()</code>, <code>filename()</code>, <code>name()</code>, <code>company()</code>, <code>description()</code>, <code>arguments()</code>, <code>clsid()</code>, <code>date()</code>, <code>entry_type()</code>, <code>not_signed()</code>; about any text: <code>looks_random(text)</code>, <code>randomness(text)</code>, <code>stem(path)</code>.
                 </div>
             </div>
             <div class="form-group">
@@ -1518,11 +1518,11 @@ textarea has no name, so it is never submitted.
             const textarea = document.getElementById('ruleSourceText');
             if (wholeLog) {
                 help.innerHTML =
-                    'Python snippet (one rule). <code>log</code> holds the entire log as a string and the <code>re</code> module is available; set <code>result</code> to a truthy value or <code>"MATCH"</code> to flag a match. <code>import</code>, file, and network access are blocked.';
+                    'Python snippet (one rule). <code>log</code> holds the entire log as a string and the <code>re</code> module is available; set <code>result</code> to a truthy value or <code>"MATCH"</code> to flag a match. <code>import</code>, file, and network access are blocked. Helpers about any text: <code>looks_random(text)</code>, <code>randomness(text)</code>, <code>stem(path)</code>.';
                 textarea.placeholder = 'result = "evil.exe" in log';
             } else {
                 help.innerHTML =
-                    'Python snippet (one rule). <code>line</code> holds the log line as a string and the <code>re</code> module is available; set <code>result</code> to a truthy value or <code>"MATCH"</code> to flag a match. <code>import</code>, file, and network access are blocked.';
+                    'Python snippet (one rule). <code>line</code> holds the log line as a string and the <code>re</code> module is available; set <code>result</code> to a truthy value or <code>"MATCH"</code> to flag a match. <code>import</code>, file, and network access are blocked. Helpers about the parsed line: <code>filepath()</code>, <code>filepaths()</code>, <code>filename()</code>, <code>name()</code>, <code>company()</code>, <code>description()</code>, <code>arguments()</code>, <code>clsid()</code>, <code>date()</code>, <code>entry_type()</code>, <code>not_signed()</code>; about any text: <code>looks_random(text)</code>, <code>randomness(text)</code>, <code>stem(path)</code>.';
                 textarea.placeholder = 'result = "evil" in line.lower()';
             }
         }

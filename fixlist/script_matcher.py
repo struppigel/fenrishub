@@ -19,6 +19,20 @@ stdlib ``re`` module are exposed, so snippets can use regular expressions:
     m = re.search(r"C:\\\\Users\\\\([^\\\\]+)", line)
     result = bool(m) and m.group(1).startswith("ADMIN")
 
+Built-in helpers (see :func:`_helpers`):
+
+- about any string: ``looks_random(text, threshold=0.7)`` and ``randomness(text)``
+  (``random_name_model``), ``stem(path)`` (the last part of a path without its
+  extension, a folder's name for a folder path).
+- about the current line, as the parser reads it (no arguments; ``""`` when the
+  line has none): ``filepath()`` (the path file path rules compare, the Spor path in
+  Spor logs), ``filepaths()`` (that and every parsed entry's path), ``filename()``,
+  ``name()``, ``company()``, ``description()``, ``arguments()``, ``clsid()``,
+  ``date()``, ``entry_type()``, ``not_signed()``. Whole-log scripts have no line:
+  these return empty values there.
+
+    result = any(looks_random(stem(path)) for path in filepaths())
+
 Residual risk: an in-process sandbox cannot hard-kill a CPU-bound loop, and the
 exposed stdlib ``re`` can backtrack catastrophically (unlike the regex *rule type*,
 which uses linear-time re2). :func:`evaluate_script` runs the snippet against
@@ -30,8 +44,10 @@ high to begin with; the same moderators can already author arbitrary regex rules
 """
 
 import builtins
+import ntpath
 import re
 import threading
+from typing import NamedTuple
 
 from RestrictedPython import compile_restricted, safe_builtins
 from RestrictedPython.Guards import (
@@ -41,7 +57,7 @@ from RestrictedPython.Guards import (
 )
 from RestrictedPython.Eval import default_guarded_getitem, default_guarded_getiter
 
-from . import regex_bench
+from . import random_name_model, regex_bench
 
 
 # Augmented-assignment ops (``x += 1``) are compiled to a ``_inplacevar_`` call.
@@ -111,7 +127,87 @@ def compile_script(source: str):
         raise ValueError(f"Invalid script: {exc}") from exc
 
 
-def _make_globals(text: str, var_name: str = "line") -> dict:
+_EXTENSION_RE = re.compile(r"\.[A-Za-z0-9]{1,5}$")
+_PATH_SEPARATOR_RE = re.compile(r"[\\/]")
+
+
+def stem(path) -> str:
+    """The last part of `path` without its file extension; a folder's name for a
+    folder path (a trailing backslash is ignored)."""
+    text = str(path or "").strip().rstrip("\\/")
+    return _EXTENSION_RE.sub("", _PATH_SEPARATOR_RE.split(text)[-1])
+
+
+class _NoLine(NamedTuple):
+    """The features of no line: what the line helpers read in whole-log scripts."""
+    parsed_entries: tuple = ()
+    filepath: str | None = None
+    block_entries: tuple = ()
+
+
+_NO_LINE = _NoLine()
+
+
+def _helpers(text: str, features) -> dict:
+    """The built-in functions of a script about `text`, a line whose parser
+    output is `features` (an analyzer.LineFeatures; read from `text` on first
+    use when None)."""
+    cache = {}
+
+    def read():
+        if "features" not in cache:
+            found = features
+            if found is None:
+                from .analyzer import line_features  # analyzer imports this module
+                found = line_features(text.strip())
+            entries = found.parsed_entries + found.block_entries
+            cache["features"] = found
+            cache["entry"] = entries[0] if entries else None
+        return cache["features"], cache["entry"]
+
+    def field(name):
+        def get():
+            entry = read()[1]
+            return getattr(entry, name, "") if entry is not None else ""
+        get.__name__ = name
+        return get
+
+    def filepath():
+        found, entry = read()
+        return found.filepath or (entry.filepath if entry is not None else "") or ""
+
+    def filepaths():
+        found, _entry = read()
+        paths, seen = [], set()
+        for path in [found.filepath] + [e.filepath for e in found.parsed_entries + found.block_entries]:
+            if path and path.lower() not in seen:
+                seen.add(path.lower())
+                paths.append(path)
+        return paths
+
+    def filename():
+        entry = read()[1]
+        return (entry.filename if entry is not None else "") or ntpath.basename(filepath())
+
+    def not_signed():
+        entry = read()[1]
+        return bool(entry is not None and entry.file_not_signed)
+
+    helpers = {
+        "looks_random": random_name_model.looks_random,
+        "randomness": random_name_model.randomness,
+        "stem": stem,
+        "filepath": filepath,
+        "filepaths": filepaths,
+        "filename": filename,
+        "not_signed": not_signed,
+    }
+    for name in ("name", "company", "description", "arguments", "clsid", "date", "entry_type"):
+        helpers[name] = field(name)
+    return helpers
+
+
+def _make_globals(text: str, var_name: str = "line", features=None) -> dict:
     namespace = {
         "__builtins__": _build_builtins(),
         "_getattr_": safer_getattr,
@@ -123,6 +219,8 @@ def _make_globals(text: str, var_name: str = "line") -> dict:
         "_inplacevar_": _inplacevar,
         "re": re,
     }
+    # A whole-log script has no line for the line helpers to read.
+    namespace.update(_helpers(text, features if var_name == "line" else _NO_LINE))
     # Per-line rules read ``line``; whole-log rules read ``log``. The input text is
     # bound under the requested name.
     namespace[var_name] = text
@@ -136,17 +234,19 @@ def _interpret(result) -> bool:
     return bool(result)
 
 
-def run_script(code, text: str, var_name: str = "line") -> tuple[bool, str | None]:
+def run_script(code, text: str, var_name: str = "line", features=None) -> tuple[bool, str | None]:
     """Execute a compiled snippet against ``text``.
 
     ``var_name`` is the variable the snippet reads its input from: ``"line"`` for
-    per-line rules, ``"log"`` for whole-log rules.
+    per-line rules, ``"log"`` for whole-log rules. ``features`` is the line's
+    analyzer.LineFeatures for the line helpers (read from ``text`` when needed
+    and not given).
 
     Returns ``(matched, error)``. Any runtime exception is swallowed into a
     NOMATCH result with the error message, so a faulty rule can never break
     analysis of a log.
     """
-    namespace = _make_globals(text, var_name)
+    namespace = _make_globals(text, var_name, features)
     try:
         exec(code, namespace)
     except Exception as exc:  # noqa: BLE001 - untrusted code; never propagate
