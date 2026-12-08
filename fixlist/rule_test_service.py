@@ -641,7 +641,8 @@ _TEXT_MATCH_TYPES = frozenset({'exact', 'substring', 'regex'})
 # entries, its path). The others read only its text, so a log view's features
 # (an FRST parse of the line, the most costly part of a Spor scan) are read
 # for them only to check `only_entry_types`, and only on lines they matched.
-_FEATURE_MATCH_TYPES = frozenset({'parsed', 'filepath'})
+# Script rules read them through their line helpers (filepath(), company(), ...).
+_FEATURE_MATCH_TYPES = frozenset({'parsed', 'filepath', 'script'})
 
 
 def _is_spor(log_type) -> bool:

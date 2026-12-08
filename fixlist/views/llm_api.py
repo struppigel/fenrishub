@@ -131,6 +131,7 @@ from .rules import (
     _rule_form_from_rule,
     clean_entry_types,
     create_rules,
+    pasted_rule_test,
 )
 from .library_items import library_validation_error
 from .speeches import speeches_for_tags
@@ -2601,6 +2602,8 @@ RULE_TEST_DEFAULT_MAX_LOGS = 500
 RULE_TEST_MAX_LOGS = 3000
 RULE_TEST_DEFAULT_SAMPLE = 50
 RULE_TEST_MAX_SAMPLE = 200
+# A dry run on given lines (`lines`) instead of stored logs.
+RULE_TEST_MAX_LINES = 200
 RULE_TEST_TIME_BUDGET_S = 15.0
 RULE_COMPARE_TIME_BUDGET_S = 10.0
 RULE_COMPARE_EXTRA_UNITS = 10
@@ -2664,6 +2667,69 @@ def _rule_test_sample_row(result, entry):
     return row
 
 
+def _rule_test_rule_summary(rule) -> dict:
+    """The candidate rule of a dry run, as its response echoes it."""
+    match_type = rule['match_type']
+    return {
+        'match_type': match_type,
+        'status': rule['status'],
+        'patterns': len(rule['patterns']),
+        'priority': (
+            rule['priority'] if rule['priority'] is not None
+            else ClassificationRule.default_priority_for(match_type)
+        ),
+        'whole_log': rule['whole_log'],
+        'match_unit': rule['match_unit'],
+        'only_entry_types': rule['only_entry_types'],
+        'conditions': len(rule['conditions']),
+    }
+
+
+def _rule_test_on_lines(payload, rule, user):
+    """The dry run on given `lines` (API 10): every line read as one small log,
+    as the add-rule page tests pasted lines, each with whether the rule matches
+    it, its verdict today and with the rule, and script_error when a script
+    raised on it (matched or not). A whole-log rule runs once on the lines."""
+    lines = payload.get('lines')
+    if (
+        not isinstance(lines, list) or not lines or len(lines) > RULE_TEST_MAX_LINES
+        or any(not isinstance(line, str) for line in lines)
+    ):
+        return _error(f'lines must be a list of 1 to {RULE_TEST_MAX_LINES} log lines.')
+    if payload.get('compare_rule_id') is not None:
+        return _error('compare_rule_id compares scans of stored logs: leave it out with lines.')
+    result, error = pasted_rule_test(payload, rule, lines, user)
+    if error:
+        return _error(error)
+    response = {'rule': _rule_test_rule_summary(rule), 'rule_set': rule_set_label(resolve_user_rule_set_key(user))}
+    if rule['whole_log']:
+        response['matched'] = bool(result.get('matched'))
+        for key in ('script_error', 'condition_note', 'regex_warnings'):
+            if result.get(key):
+                response[key] = result[key]
+        return JsonResponse(response)
+    rows = []
+    for item in result['results']:
+        row = {
+            'untrusted_line': item['line'],
+            'matched': item['matched'],
+            'current_status': item.get('existing_status', '?'),
+            'new_status': item.get('combined_status', item.get('existing_status', '?')),
+        }
+        if item['matched'] and 'new_rule_priority' in item:
+            row['outcome'] = line_outcome(item)
+        for key in ('parsed', 'script_error', 'condition_note'):
+            if item.get(key):
+                row[key] = item[key]
+        rows.append(row)
+    response['lines'] = rows
+    response['matched_lines'] = sum(1 for row in rows if row['matched'])
+    response['script_errors'] = sum(1 for row in rows if 'script_error' in row)
+    if result.get('regex_warnings'):
+        response['regex_warnings'] = result['regex_warnings']
+    return JsonResponse(response)
+
+
 @api_token_required('api_v1_rule_test', cost=10, methods=('POST',))
 def api_rule_test(request):
     """Dry run of a candidate rule against stored logs; nothing is saved.
@@ -2692,6 +2758,8 @@ def api_rule_test(request):
     payload, rule, error_response = _read_rule_test_payload(request)
     if error_response:
         return error_response
+    if payload.get('lines') is not None:
+        return _rule_test_on_lines(payload, rule, request.user)
     try:
         max_logs = int_param(payload, 'max_logs', RULE_TEST_DEFAULT_MAX_LOGS, 1, RULE_TEST_MAX_LOGS)
         sample_lines = int_param(payload, 'sample_lines', RULE_TEST_DEFAULT_SAMPLE, 1, RULE_TEST_MAX_SAMPLE)
@@ -2745,19 +2813,7 @@ def api_rule_test(request):
         fact_check.deadline = deadline
 
     response = {
-        'rule': {
-            'match_type': match_type,
-            'status': status,
-            'patterns': len(patterns),
-            'priority': (
-                rule['priority'] if rule['priority'] is not None
-                else ClassificationRule.default_priority_for(match_type)
-            ),
-            'whole_log': rule['whole_log'],
-            'match_unit': rule['match_unit'],
-            'only_entry_types': rule['only_entry_types'],
-            'conditions': len(rule['conditions']),
-        },
+        'rule': _rule_test_rule_summary(rule),
         'rule_set': rule_set_label(rule_set_key),
         'logs_in_scope': logs_in_scope,
         'max_logs': max_logs,

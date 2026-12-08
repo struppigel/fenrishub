@@ -1451,7 +1451,17 @@ def test_rule_api(request):
     lines = payload.get('lines', [])
     if not isinstance(lines, list) or len(lines) > 500:
         return JsonResponse({'error': 'Field "lines" must be a list with at most 500 entries.'}, status=400)
+    result, error = pasted_rule_test(payload, rule, lines, request.user)
+    if error:
+        return JsonResponse({'error': error}, status=400)
+    return JsonResponse(result)
 
+
+def pasted_rule_test(payload, rule, lines, user):
+    """``(result, error)`` of a candidate rule (``_read_rule_test_payload``) on
+    pasted ``lines``, read as one small log, as the add-rule page tests them;
+    ``user``'s rule set gives the existing verdicts. A whole-log rule gives
+    one log-level result. ``error`` is a message for an HTTP 400."""
     patterns = rule['patterns']
     status = rule['status']
     match_type = rule['match_type']
@@ -1473,14 +1483,14 @@ def test_rule_api(request):
         preview_log_type = LOG_TYPE_SPOR
     fact_buckets = None
     if rule['conditions']:
-        fact_buckets = _get_cached_rule_buckets(resolve_user_rule_set_key(request.user), preview_log_type)
+        fact_buckets = _get_cached_rule_buckets(resolve_user_rule_set_key(user), preview_log_type)
 
     if rule['whole_log']:
         log_text = '\n'.join(str(line) for line in lines)
         try:
             result_payload = build_wholelog_rule_test_result(patterns, match_type, log_text)
         except ValueError as exc:
-            return JsonResponse({'error': str(exc)}, status=400)
+            return None, str(exc)
         if rule['conditions'] and result_payload.get('matched'):
             holds, explanation = wholelog_condition_report(
                 pasted, rule['conditions'], fact_buckets, preview_log_type, rule['exclude_rule_id'],
@@ -1494,7 +1504,7 @@ def test_rule_api(request):
             regex_warnings = _regex_pattern_warnings(patterns)
             if regex_warnings:
                 result_payload['regex_warnings'] = regex_warnings
-        return JsonResponse(result_payload)
+        return result_payload, None
 
     condition_check = None
     if rule['conditions']:
@@ -1509,14 +1519,14 @@ def test_rule_api(request):
             lines=lines,
             priority=rule['priority'],
             exclude_rule_id=rule['exclude_rule_id'],
-            rule_set_key=resolve_user_rule_set_key(request.user),
+            rule_set_key=resolve_user_rule_set_key(user),
             only_entry_types=rule['only_entry_types'],
             condition_check=condition_check,
             match_unit=rule['match_unit'],
             log_type=preview_log_type,
         )
     except ValueError as exc:
-        return JsonResponse({'error': str(exc)}, status=400)
+        return None, str(exc)
 
     if match_type == ClassificationRule.MATCH_REGEX:
         # Invalid patterns are already rejected with HTTP 400 by
@@ -1526,7 +1536,7 @@ def test_rule_api(request):
         if regex_warnings:
             response_payload['regex_warnings'] = regex_warnings
 
-    return JsonResponse(response_payload)
+    return response_payload, None
 
 
 # The stored-log preview reruns on every edit in the rule editor, so each request

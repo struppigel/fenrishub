@@ -69,7 +69,8 @@ TARGET_MAX_CHARS = 200
 # fact_ids / facts.
 # Version 9: the rules each analysis credited: log_count on rules, the rule
 # list's unused filter and usage sort, and the `rules` filter of the upload list.
-API_VERSION = 9
+# Version 10: the rule dry run on given lines (`lines`), with each line's script_error.
+API_VERSION = 10
 API_VERSION_HEADER = 'X-FenrisHub-Api-Version'
 
 
