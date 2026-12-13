@@ -364,8 +364,10 @@ def _file_of(index, key):
 # "path:" / "script:" are evidence: iter_timeline_evidence): the first folder of
 # a drop folder's group (Spor 0.8.0), a side-loaded DLL (0.8.1). Not a Defender
 # detection's "file:" / "process:" items: they are details of their line (Spor
-# 0.6 wrote them on it; both layouts link the same, test_spor_unfold).
-_SUMMARY_PATH_KEYS = frozenset({'group', 'dll'})
+# 0.6 wrote them on it; both layouts link the same, test_spor_unfold). Spor
+# 0.16.0 / 0.20.0: a ClickFix chain's "then: <time> [NEW] <path>" and a download
+# tool's "near: <time> [NEW] <path>" (the files the chain dropped).
+_SUMMARY_PATH_KEYS = frozenset({'group', 'dll', 'then', 'near'})
 
 
 def _sub_path(key, value, known, profile):
@@ -732,6 +734,10 @@ TYPELIB_PREFIX = 'typelib:'
 _TYPED_EVENT_RE = re.compile(r'^Run dialog: (.{1,600})$')
 _TYPED_SUMMARY_RE = re.compile(r'^(?:Run dialog|Explorer address bar) (?:\[[^\]]{1,80}\] )?(.{1,600})$')
 _TYPED_ROW_RE = re.compile(r'^(?:order \d+|entry url\d+)$')
+# Spor 0.20.0: a run of a bare tool further down the Run dialog history (no typed time of
+# its own) that a ClickFix chain anchors on: TIMELINE / SUMMARY "[RUN] cmd.exe run; Run
+# dialog history has "cmd" (entry 6, typed at an unknown time)", under what was typed.
+_TYPED_TOOL_RUN_RE = re.compile(r'^[^\s"\\]{1,60}\.exe run; Run dialog history has "([^"]{1,80})"')
 TYPED_PREFIX = 'typed:'
 # A PowerShell history: SUMMARY "[ClickFix] PowerShell history [user] <file> => N
 # suspicious lines", TIMELINE "[PSH] [user] PowerShell history <file> written (...)",
@@ -849,8 +855,8 @@ def _text_keys(title, item, body):
         found.append((TYPELIB_PREFIX + item.item.strip().lower(), 'typed', ''))
         found.extend((key, 'key', '') for key in argument_paths(item.rest)[:1])
     typed = ''
-    if title == spor_log.SECTION_TIMELINE and 'RUN' in item.tags.split():
-        m = _TYPED_EVENT_RE.match(full)
+    if title in (spor_log.SECTION_TIMELINE, spor_log.SECTION_SUMMARY) and 'RUN' in item.tags.split():
+        m = _TYPED_EVENT_RE.match(full) or _TYPED_TOOL_RUN_RE.match(item.item.strip())
         typed = m.group(1) if m else ''
     elif title == spor_log.SECTION_SUMMARY and 'ClickFix' in item.tag_list:
         m = _TYPED_SUMMARY_RE.match(full)

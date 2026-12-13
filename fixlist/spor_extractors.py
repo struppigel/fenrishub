@@ -369,7 +369,7 @@ def line_path(text, *, sub_line=None):
 # "package:" a package Action1 deployed (REMOTE ACCESS).
 _OTHER_FILE_KEYS = frozenset({
     'file', 'process', 'resource', 'dll', 'module', 'loaded', 'path', 'script', 'files', 'folder',
-    'action', 'exe', 'icon file', 'argument file', 'item list target', 'group', 'then', 'package',
+    'action', 'exe', 'icon file', 'argument file', 'item list target', 'group', 'then', 'near', 'package',
 })
 
 
