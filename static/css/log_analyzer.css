@@ -211,41 +211,6 @@ body.clean-cursor-mode .line-text {
     margin-bottom: 10px;
 }
 
-/* Facts found in the log: one chip per fact, a click scrolls to its next line. */
-.analysis-facts {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 4px 6px;
-    margin-bottom: 10px;
-    font-size: 12px;
-}
-
-.analysis-facts[hidden] {
-    display: none;
-}
-
-.analysis-facts-label {
-    color: var(--la-text-muted);
-}
-
-.analysis-fact {
-    font-size: 12px;
-    padding: 1px 8px;
-    border-radius: 10px;
-}
-
-.analysis-fact:disabled {
-    cursor: default;
-    opacity: 1;
-}
-
-/* Briefly, when every line of the fact is hidden by a filter. */
-.analysis-fact.analysis-fact-hidden {
-    color: var(--la-text-muted);
-    font-style: italic;
-}
-
 .analysis-warning {
     border: 1px solid var(--la-warning-border);
     background-color: var(--la-warning-bg);

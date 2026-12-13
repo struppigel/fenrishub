@@ -396,7 +396,8 @@ def log_search_view(request):
         page_logs = _logs_in_id_order(list(page_obj.object_list), with_content=True)
         page_pks = [log.pk for log in page_logs]
         tags_by_upload = found_tags_by_upload(page_pks, rule_set_key)
-        facts_by_upload = facts_found_by_upload(page_pks, rule_set_key)
+        # For the preview of a search by fact only; the cards list no facts.
+        facts_by_upload = facts_found_by_upload(page_pks, rule_set_key) if fact_ids else {}
         rule_payloads = _rule_payloads(page_pks, selected_rules) if selected_rules and not matcher else {}
         for uploaded_log in page_logs:
             if matcher:
@@ -414,8 +415,6 @@ def log_search_view(request):
                 'log': uploaded_log,
                 # Every tag found in the log, by name; none without a cached analysis.
                 'tags': tags_by_upload.get(uploaded_log.pk, []),
-                # The facts stored with that analysis, by name.
-                'facts': facts_by_upload.get(uploaded_log.pk, []),
                 'line_number': hit[0] if hit else None,
                 'before': hit[1] if hit else '',
                 'hit': hit[2] if hit else '',

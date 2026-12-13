@@ -642,65 +642,6 @@ function initAnalysisWarningsRestore() {
     applyAnalysisWarningsVisibility();
 }
 
-/* The facts found in the log (payload.facts, names added when served): one
- * chip per fact; a click scrolls to the next line it was found on. Facts
- * about the whole log have no line. */
-function renderFactsFound(facts) {
-    const container = document.getElementById('analysisFacts');
-    if (!container) return;
-    const list = (Array.isArray(facts) ? facts : []).filter((fact) => fact && fact.name);
-    container.innerHTML = '';
-    container.hidden = list.length === 0;
-    if (!list.length) return;
-
-    const label = document.createElement('span');
-    label.className = 'analysis-facts-label';
-    label.textContent = 'facts found:';
-    container.appendChild(label);
-
-    list.forEach((fact) => {
-        const indexes = Array.isArray(fact.line_indexes) ? fact.line_indexes : [];
-        const lineNos = Array.isArray(fact.line_nos) ? fact.line_nos : [];
-        const chip = document.createElement('button');
-        chip.type = 'button';
-        chip.className = 'analysis-fact';
-        const count = indexes.length ? ` (${indexes.length})` : '';
-        chip.textContent = fact.name + count;
-        const where = indexes.length
-            ? `on line${lineNos.length === 1 ? '' : 's'} ${lineNos.slice(0, 10).join(', ')}${lineNos.length > 10 ? ', …' : ''}`
-            : 'in the whole log';
-        chip.title = (fact.description ? fact.description + '\n' : '') + 'found ' + where
-            + (fact.wholelog && indexes.length ? ' and in the whole log' : '');
-        if (!indexes.length) {
-            chip.disabled = true;
-        } else {
-            let next = 0;
-            chip.addEventListener('click', () => {
-                // The next of the fact's lines that is shown; lines a filter
-                // hides are skipped, and if all are hidden the chip says so.
-                for (let tried = 0; tried < indexes.length; tried += 1) {
-                    const index = indexes[next % indexes.length];
-                    next += 1;
-                    if (scrollToAnalyzedLine(index)) return;
-                }
-                flashFactChipHidden(chip);
-            });
-        }
-        container.appendChild(chip);
-    });
-}
-
-function flashFactChipHidden(chip) {
-    if (!chip.dataset.label) chip.dataset.label = chip.textContent;
-    chip.textContent = 'lines hidden by a filter';
-    chip.classList.add('analysis-fact-hidden');
-    clearTimeout(chip.hiddenTimer);
-    chip.hiddenTimer = setTimeout(() => {
-        chip.textContent = chip.dataset.label;
-        chip.classList.remove('analysis-fact-hidden');
-    }, 1800);
-}
-
 // Scrolls to an analyzed line and marks it; false when it is not shown (filtered).
 function scrollToAnalyzedLine(index) {
     const badge = document.querySelector(`#logLines .status-badge[data-line-index="${index}"]`);

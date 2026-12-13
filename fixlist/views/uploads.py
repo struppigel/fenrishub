@@ -20,7 +20,7 @@ from django.utils import timezone
 from urllib.parse import urlencode
 
 from .. import trash
-from ..fact_service import attach_fact_info, logs_with_facts, unanalyzed_filter
+from ..fact_service import logs_with_facts, unanalyzed_filter
 from ..file_hashes import HASH_LOG_TYPES
 from ..log_types import LOG_TYPE_SPOR, is_analyzed_log_type
 from ..forms import UploadedLogForm
@@ -504,15 +504,13 @@ def _apply_rule_statuses(uploaded_log, highlight, viewer=None):
     applied = payload is not None and apply_analysis_statuses(highlight, uploaded_log.content, payload)
     if not applied:
         schedule_cached_analysis_refresh(uploaded_log, rule_set_key)
-    # The facts the analysis found, named (fact_service.attach_fact_info).
-    facts_found = attach_fact_info(payload).get('facts', []) if applied else []
     if uploaded_log.log_type not in UploadedLog.ANALYZED_LOG_TYPES:
         if len(highlight.summary) > summary_before:
             rules_title = f'{label} rules'
             highlight.summary_title = (
                 f'{highlight.summary_title} and {rules_title}' if highlight.summary_title else rules_title
             )
-        return facts_found
+        return
     if applied:
         highlight.summary_title = f'{label} rules'
     else:
@@ -523,12 +521,11 @@ def _apply_rule_statuses(uploaded_log, highlight, viewer=None):
             Stat(code, str(counts.get(field_name, 0)), severity)
             for code, field_name, severity in _FRST_STAT_FIELDS
         ] + highlight.stats
-        return facts_found
+        return
     highlight.stats = [
         Stat(code, str(getattr(uploaded_log, field_name)), severity)
         for code, field_name, severity in _FRST_STAT_FIELDS
     ] + highlight.stats
-    return facts_found
 
 
 @login_required
@@ -601,9 +598,8 @@ def view_uploaded_log(request, upload_id):
     # None for log types without a highlighter (FRST etc.), which keep the plain view.
     highlight = highlight_log(uploaded_log.log_type, uploaded_log.content)
     correlation_context = {}
-    facts_found = []
     if highlight is not None and is_analyzed_log_type(uploaded_log.log_type):
-        facts_found = _apply_rule_statuses(uploaded_log, highlight, request.user)
+        _apply_rule_statuses(uploaded_log, highlight, request.user)
     if highlight is not None and uploaded_log.log_type in UploadedLog.ANALYZED_LOG_TYPES:
         # What related logs say about the files of these lines (cached).
         correlation_context = page_correlation_context(uploaded_log, request.user, highlight)
@@ -675,7 +671,6 @@ def view_uploaded_log(request, upload_id):
         # The summary tab: the highlighter's summary or stats, or the tags found.
         'has_summary': bool(highlight is not None and highlight.has_summary) or bool(rule_tags),
         'has_info_tabs': True,
-        'facts_found': facts_found,
     })
 
 

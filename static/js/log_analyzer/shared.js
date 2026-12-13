@@ -1194,8 +1194,6 @@ function applyAnalysisPayload(payload, options = {}) {
     }
     applyPendingOverrides();
     renderWarnings(payload.warnings || []);
-    // Payloads cached before facts existed have no `facts`: none found.
-    renderFactsFound(payload.facts || []);
     if (typeof updateSpeechSuggestionsFromAnalysis === 'function') {
         updateSpeechSuggestionsFromAnalysis(payload);
     }

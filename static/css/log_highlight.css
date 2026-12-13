@@ -354,10 +354,8 @@
     margin-bottom: 6px;
 }
 
-/* The tags found in the log, and the facts the rules found in it (each with
-   links to its first lines). */
-.hl-summary-tags,
-.hl-summary-facts {
+/* The tags found in the log. */
+.hl-summary-tags {
     font-size: 12px;
     margin-bottom: 6px;
 }

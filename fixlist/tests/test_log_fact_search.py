@@ -172,8 +172,9 @@ class LogSearchFactFilterTests(FactSearchSetupMixin, TestCase):
         self.assertEqual([result['log'].upload_id for result in results], ['with-fact'])
         self.assertEqual(results[0]['line_number'], 3)
         self.assertEqual(results[0]['after'], 'Kaspersky Endpoint Security')
-        self.assertEqual([fact['name'] for fact in results[0]['facts']], ['Kaspersky installed'])
-        self.assertContains(response, 'facts: <span')
+        # The result cards list no facts (removed from every log summary).
+        self.assertNotIn('facts', results[0])
+        self.assertNotContains(response, 'facts: <span')
 
     def test_text_tags_and_facts_combine(self):
         rule = make_rule('C:\\evil.exe')
