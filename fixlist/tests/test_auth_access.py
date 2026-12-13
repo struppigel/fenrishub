@@ -1,12 +1,12 @@
 from unittest.mock import patch
 
 from django.contrib.auth.models import User
-from django.http import Http404, HttpResponse
+from django.http import HttpResponse
 from django.test import RequestFactory, TestCase
 from django.urls import reverse
 
 from ..models import Fixlist, Speech, UserProfile
-from ..views import change_password_view, dashboard_view, profile_view, view_fixlist
+from ..views import change_password_view, dashboard_view, profile_view
 from ..views.auth import DEFAULT_FRST_FIX_MESSAGE_TEMPLATE
 
 
@@ -205,10 +205,11 @@ class AuthenticationAndAccessTests(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertFalse(response.context["word_wrap"])
 
-    def test_user_cannot_access_other_users_fixlist_edit_page(self):
-        request = self.factory.get(reverse("view_fixlist", args=[self.fixlist.pk]))
-        request.user = self.other_user
+    def test_other_user_views_fixlist_read_only(self):
+        self.client.force_login(self.other_user)
 
-        with self.assertRaises(Http404):
-            view_fixlist(request, pk=self.fixlist.pk)
+        response = self.client.get(reverse("view_fixlist", args=[self.fixlist.pk]))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertFalse(response.context["can_edit"])
 

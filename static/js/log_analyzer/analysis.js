@@ -1100,7 +1100,7 @@ function buildLineLookupItems(entry) {
 
     // Refanged URLs, bare domains and IPs detected in the line, so the user can act
     // on the resolvable form directly without retyping (defanged "hxxp://..." → "http://...").
-    const lookupKeys = { url: 'url', domain: 'domain', ipv4: 'ip', ipv6: 'ip' };
+    const lookupKeys = { url: 'url', domain: 'domain', ipv4: 'ip', ipv6: 'ip', 'firefox-ext-id': 'extension id' };
     const seenLookups = new Set();
     for (const span of findHighlightSpans(entry.line || '')) {
         const key = lookupKeys[span.type];
@@ -1245,6 +1245,9 @@ function openLineSearchMenu(trigger, index) {
     const items = buildLineLookupItems(entry).map(({ key, value }) => ({
         key, value, url: 'https://www.google.com/search?q=' + encodeURIComponent(value),
     }));
+    // Firefox add-on IDs: the store and the extension checkers, as in the ID's own menu.
+    const addonItems = firefoxAddonSearchItems(entry.line || '');
+    items.push(...addonItems);
     correlatedHashes.forEach((found) => {
         const { hash } = found;
         const value = correlationHashLabel(found);
@@ -1253,7 +1256,8 @@ function openLineSearchMenu(trigger, index) {
         if (hash.length === 64) items.push({ key: 'centralbox', value, url: 'https://centralbox.dev/analysis/' + hash });
     });
 
-    PopupMenu.fill(menu, correlatedHashes.length ? 'search' : 'search on google', items.map(({ key, value, url }) => ({
+    const onlyGoogle = !correlatedHashes.length && !addonItems.length;
+    PopupMenu.fill(menu, onlyGoogle ? 'search on google' : 'search', items.map(({ key, value, url }) => ({
         key, value,
         run: () => {
             Fenris.openUrl(url);
@@ -1285,6 +1289,10 @@ const CHROME_EXT_ID_RE = /(?<=\\Extensions\\|\\Extension: \[|\\User Data\\|_crx_
 // `Edge Extension:` (file-based), `Edge HKU\…`, `Edge HKLM\…` (registry-based)
 // and other Edge settings lines. \b after "Edge" prevents matching "Edges"/"Edgar".
 const EDGE_EXT_LINE_RE = /^\s*Edge\b/;
+// Firefox add-on IDs on "FF " lines: a {GUID} or name@domain, as the file or folder
+// name under Extensions\ or features\ (without ".xpi"), or in "Firefox\Extensions: [id]".
+const FIREFOX_EXT_LINE_RE = /^\s*FF\b/;
+const FIREFOX_EXT_ID_RE = /(?<=\\(?:Extensions|features)\\|Extensions: \[)(?:\{[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\}|[\w.+-]*@[\w-]+(?:\.[\w-]+)*?)(?=\.xpi\b|[\]\s]|$)/gi;
 const IPV4_RE = /\b(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\b/g;
 // IPv6 — moderately permissive; covers canonical and `::` shorthand forms.
 const IPV6_RE = new RegExp(
@@ -1323,6 +1331,26 @@ const BARE_DOMAIN_RE = /\b[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a
 // info box (common.js: Fenris.lookups).
 const IP_LOOKUP_ITEMS = [...Fenris.lookups.ip, { label: 'copy ip instead', copy: true }];
 
+// Where a Firefox add-on ID can be looked up: [menu label, `to` of the AMO redirect view].
+const FIREFOX_ADDON_TARGETS = [
+    ['addons.mozilla.org', 'amo'],
+    ['extensionchecker', 'extensionchecker'],
+    ['extensionsecurity', 'extensionsecurity'],
+];
+
+function firefoxAddonSearchItems(line) {
+    const ids = new Set(findHighlightSpans(line).filter((s) => s.type === 'firefox-ext-id').map((s) => s.text));
+    return [...ids].flatMap((id) => FIREFOX_ADDON_TARGETS.map(([label, target]) => ({
+        key: label, value: id, url: firefoxAddonRedirectUrl(id, target),
+    })));
+}
+
+function firefoxAddonRedirectUrl(addonId, target) {
+    const tmpl = (window.logAnalyzerConfig || {}).firefoxAddonRedirectUrlTemplate || '';
+    if (!tmpl) return '';
+    return `${tmpl.replace('__ADDONID__', encodeURIComponent(addonId))}?to=${target}`;
+}
+
 const LOOKUP_KINDS = {
     'chrome-ext-id': {
         title: (v) => `Chrome extension ID: ${v}`,
@@ -1349,6 +1377,18 @@ const LOOKUP_KINDS = {
             { label: 'crxplorer', url: (v) => `https://crxplorer.com/extension/${v}` },
             { label: 'crxaminer', url: (v) => `https://crxaminer.tech/scan/${v}` },
             { label: 'crxviewer', url: (v) => `https://robwu.nl/crxviewer/?crx=${encodeURIComponent(`https://microsoftedge.microsoft.com/addons/detail/${v}`)}` },
+            { label: 'google search', url: (v) => `https://www.google.com/search?q=${encodeURIComponent(v)}` },
+            { label: 'copy id instead', copy: true },
+        ],
+    },
+    'firefox-ext-id': {
+        title: (v) => `Firefox extension ID: ${v}`,
+        menuHeader: 'open extension id in',
+        items: [
+            // The checkers need the add-on's store URL or slug, so the server looks the ID up on AMO.
+            ...FIREFOX_ADDON_TARGETS.map(([label, target]) => ({
+                label, url: (v) => firefoxAddonRedirectUrl(v, target),
+            })),
             { label: 'google search', url: (v) => `https://www.google.com/search?q=${encodeURIComponent(v)}` },
             { label: 'copy id instead', copy: true },
         ],
@@ -1511,6 +1551,9 @@ function findHighlightSpans(line) {
 
     const extIdKind = EDGE_EXT_LINE_RE.test(line) ? 'edge-ext-id' : 'chrome-ext-id';
     spans.push(...collectRegexSpans(CHROME_EXT_ID_RE, line, extIdKind));
+    if (FIREFOX_EXT_LINE_RE.test(line)) {
+        spans.push(...collectRegexSpans(FIREFOX_EXT_ID_RE, line, 'firefox-ext-id'));
+    }
     spans.push(...collectUrlSpans(line));
     spans.push(...collectIpv4Spans(line));
     spans.push(...collectRegexSpans(IPV6_RE, line, 'ipv6'));

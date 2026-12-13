@@ -624,7 +624,7 @@ function pendingShape() {
 // The menu itself
 // ---------------------------------------------------------------------------
 (function testItemOfferedForEveryKind() {
-    const kinds = ['chrome-ext-id', 'edge-ext-id', 'ipv4', 'ipv6', 'url', 'domain'];
+    const kinds = ['chrome-ext-id', 'edge-ext-id', 'firefox-ext-id', 'ipv4', 'ipv6', 'url', 'domain'];
     for (const kind of kinds) {
         reset();
         openLookupMenu(makeTrigger(), 'sample-value', kind);

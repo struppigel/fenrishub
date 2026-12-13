@@ -2,7 +2,7 @@
 
 {% block title %}{{ fixlist.username }} - Fenris{% endblock %}
 
-{% block page_context_label %}edit / {{ fixlist.username }}{% endblock %}
+{% block page_context_label %}{% if can_edit %}edit{% else %}view{% endif %} / {{ fixlist.username }}{% endblock %}
 
 {% block extra_css %}
 <style>
@@ -51,6 +51,12 @@
 
 {% block content %}
 <div>
+    {% if not can_edit %}
+    <div class="warning-box">
+        this fixlist belongs to {{ fixlist.owner.username }} and is read-only for you.
+    </div>
+    {% endif %}
+
     {% if not fixlist.is_public %}
     <div class="warning-box">
         this fixlist is currently hidden from guests.
@@ -59,6 +65,7 @@
 
     <div class="info-box">
         token {{ fixlist.share_token }}<br>
+        {% if not can_edit %}helper {{ fixlist.owner.username }}<br>{% endif %}
         created {{ fixlist.created_at|date:"Y-m-d H:i" }}<br>
         updated {{ fixlist.updated_at|date:"Y-m-d H:i" }}<br>
         {% if fixlist.is_public %}public{% else %}hidden{% endif %}{% if fixlist.is_protected %}<br><span class="protected-state">deletion-protected</span>{% endif %}
@@ -72,9 +79,13 @@
         <button type="button" id="copyResponseButton" onclick="copyResponse(this)" style="margin-top: 8px; margin-left: 8px;{% if active_tab != 'response' %} display: none;{% endif %}" title="copy the response text as currently written in the response tab">copy response</button>
         {% if source_uploaded_log %}
         <a href="{% url 'view_uploaded_log' source_uploaded_log.upload_id %}" class="inline-action-link" style="margin-left: 8px;">view source log</a>
+        {% if can_edit %}
         <a href="{% url 'log_analyzer' %}?upload_id={{ source_uploaded_log.upload_id|urlencode }}&amp;fixlist_id={{ fixlist.pk }}" class="inline-action-link" style="margin-left: 8px;">reanalyze &amp; edit</a>
         {% endif %}
+        {% endif %}
+        {% if can_edit %}
         <a href="{{ guest_preview_url }}" target="_blank" rel="noopener" class="inline-action-link" style="margin-left: 8px;">preview guest view</a>
+        {% endif %}
     </div>
 
     <form method="post">
@@ -84,7 +95,7 @@
 
         <div class="form-group">
             <label for="username">username</label>
-            <input type="text" id="username" name="username" value="{{ fixlist.username }}" required>
+            <input type="text" id="username" name="username" value="{{ fixlist.username }}" required{% if not can_edit %} readonly{% endif %}>
         </div>
 
         {% comment %}
@@ -97,11 +108,11 @@
         </div>
 
         <div class="panel-tab-body" id="contentPanel" role="tabpanel" aria-labelledby="tabContent"{% if active_tab == 'response' %} style="display: none;"{% endif %}>
-            <textarea id="content" name="content" aria-labelledby="tabContent">{{ fixlist.content }}</textarea>
+            <textarea id="content" name="content" aria-labelledby="tabContent"{% if not can_edit %} readonly{% endif %}>{{ fixlist.content }}</textarea>
         </div>
 
         <div class="panel-tab-body" id="responsePanel" role="tabpanel" aria-labelledby="tabResponse"{% if active_tab != 'response' %} style="display: none;"{% endif %}>
-            <textarea id="response" name="response" aria-labelledby="tabResponse" placeholder="Write the response for the user here...">{{ fixlist.response }}</textarea>
+            <textarea id="response" name="response" aria-labelledby="tabResponse" {% if can_edit %}placeholder="Write the response for the user here..."{% else %}readonly{% endif %}>{{ fixlist.response }}</textarea>
         </div>
 
         {% comment %}
@@ -110,6 +121,7 @@
         the field is absent from the POST.
         {% endcomment %}
 
+        {% if can_edit %}
         <div class="button-group">
             <button type="submit" name="action" value="update">save</button>
             {% if fixlist.is_public %}
@@ -124,6 +136,7 @@
             <button type="submit" name="action" value="delete" onclick="return confirm('Delete this fixlist?');" class="delete-btn">delete</button>
             {% endif %}
         </div>
+        {% endif %}
     </form>
 
     <div class="divider"></div>

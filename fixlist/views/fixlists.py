@@ -382,14 +382,23 @@ def fixlists_trash_view(request):
 @login_required
 @require_http_methods(["GET", "POST"])
 def view_fixlist(request, pk):
-    """View and edit a fixlist."""
+    """View and edit a fixlist.
+
+    Any logged-in helper can read another helper's fixlist (case timelines link
+    here); only the owner can change it. A trashed fixlist stays the owner's.
+    """
     fixlist = get_object_or_404(
-        Fixlist.objects.select_related('source_uploaded_log'),
+        Fixlist.objects.select_related('source_uploaded_log', 'owner').filter(
+            Q(owner=request.user) | Q(deleted_at__isnull=True)
+        ),
         pk=pk,
-        owner=request.user,
     )
-    
+    can_edit = _is_fixlist_owner(request.user, fixlist)
+
     if request.method == 'POST':
+        if not can_edit:
+            messages.error(request, 'Only the owner of this fixlist can modify it.')
+            return redirect('view_fixlist', pk=fixlist.pk)
         action = request.POST.get('action', '')
         
         if action == 'update':
@@ -455,6 +464,7 @@ def view_fixlist(request, pk):
 
     context = {
         'fixlist': fixlist,
+        'can_edit': can_edit,
         'share_url': share_url,
         'guest_preview_url': f'{share_url}?preview=guest',
         'frst_fix_message_template': frst_fix_message_template,

@@ -8,6 +8,7 @@ import json
 import logging
 import re
 import urllib.error
+import urllib.parse
 import urllib.request
 
 logger = logging.getLogger(__name__)
@@ -15,9 +16,10 @@ logger = logging.getLogger(__name__)
 from django.shortcuts import get_object_or_404
 from django.contrib.auth.decorators import login_required
 from django.views.decorators.http import require_http_methods
-from django.http import HttpResponseBadRequest, HttpResponseRedirect, JsonResponse
+from django.http import HttpResponse, HttpResponseBadRequest, HttpResponseRedirect, JsonResponse
 from django.shortcuts import render
 from django.urls import reverse
+from django.utils.html import escape
 from django.utils.safestring import mark_safe
 
 from ..account_advice import attach_account_advice
@@ -484,3 +486,71 @@ def edge_addon_redirect_view(request, crxid):
         logger.warning('Edge addon probe for %s failed: %r', crxid, exc)
 
     return HttpResponseRedirect(_CHROME_STORE_DETAIL_TEMPLATE.format(crxid=crxid))
+
+
+# Firefox add-on IDs as AMO accepts them: a {GUID} or an email-like name@domain.
+_FIREFOX_ADDON_ID_RE = re.compile(r'^(?:\{[0-9A-Fa-f-]{36}\}|[A-Za-z0-9._+-]*@[A-Za-z0-9._-]+)$')
+# The AMO API takes a GUID (as well as a slug or numeric id) and returns the listing's slug and url.
+_AMO_API_TEMPLATE = 'https://addons.mozilla.org/api/v5/addons/addon/{addon_id}/'
+# extensionchecker and extensionsecurity cannot look up a Firefox add-on by its ID: they need the
+# store URL (extensionchecker scans it on load) or the AMO slug (extensionsecurity report page,
+# which offers a scan when the add-on was not analyzed yet).
+_FIREFOX_ADDON_TARGETS = {
+    'amo': lambda listing: listing['url'],
+    'extensionchecker': lambda listing: (
+        'https://app.extensionchecker.org/results?extensionUrl='
+        + urllib.parse.quote(listing['url'], safe='')
+    ),
+    'extensionsecurity': lambda listing: (
+        'https://extensionsecurity.io/report/firefox/' + urllib.parse.quote(listing['slug'], safe='')
+    ),
+}
+
+
+def _firefox_addon_message(addon_id, message, status):
+    search_url = 'https://www.google.com/search?q=' + urllib.parse.quote(addon_id, safe='')
+    body = (
+        '<!DOCTYPE html><html><head><meta charset="utf-8"><title>Firefox add-on lookup</title></head>'
+        f'<body style="font-family: sans-serif; font-size: 12px;"><p>{escape(message)}</p>'
+        f'<p><a href="{escape(search_url)}">Search the web for {escape(addon_id)}</a></p></body></html>'
+    )
+    return HttpResponse(body, status=status)
+
+
+@guest_or_login_required
+@require_http_methods(["GET"])
+def firefox_addon_redirect_view(request, addon_id):
+    """Resolve a Firefox add-on ID through the AMO API and redirect to a store or checker page.
+
+    `to` picks the target: amo (default), extensionchecker or extensionsecurity. An add-on that
+    is not on addons.mozilla.org (removed or never listed) gets a 404 page saying so.
+    """
+    if not _FIREFOX_ADDON_ID_RE.match(addon_id):
+        return HttpResponseBadRequest('invalid add-on id')
+    target = _FIREFOX_ADDON_TARGETS.get(request.GET.get('to', 'amo'))
+    if target is None:
+        return HttpResponseBadRequest('unknown target')
+
+    api_url = _AMO_API_TEMPLATE.format(addon_id=urllib.parse.quote(addon_id, safe=''))
+    req = urllib.request.Request(api_url, headers={'User-Agent': 'FenrisHub'})
+    try:
+        with urllib.request.urlopen(req, timeout=5) as response:
+            listing = json.loads(response.read().decode('utf-8'))
+        if isinstance(listing, dict) and listing.get('url') and listing.get('slug'):
+            return HttpResponseRedirect(target(listing))
+        logger.warning('AMO lookup for %s: response without url/slug', addon_id)
+    except urllib.error.HTTPError as exc:
+        if exc.code == 404:
+            return _firefox_addon_message(
+                addon_id,
+                f'{addon_id} is not listed on addons.mozilla.org (removed, or never listed there), '
+                'so the store and the extension checkers cannot look it up.',
+                404,
+            )
+        logger.warning('AMO lookup for %s: HTTPError %s', addon_id, exc.code)
+    except (urllib.error.URLError, TimeoutError, ValueError) as exc:
+        logger.warning('AMO lookup for %s failed: %r', addon_id, exc)
+
+    return _firefox_addon_message(
+        addon_id, f'addons.mozilla.org could not be asked about {addon_id} right now.', 502,
+    )

@@ -9,6 +9,7 @@ from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import RequestFactory, TestCase
 from django.test import override_settings
 from django.urls import reverse
+from django.utils import timezone
 
 from ..models import AccessLog, ClassificationRule, Fixlist, Speech, UploadedLog, UserProfile
 from ..views.auth import DEFAULT_FRST_FIX_MESSAGE_TEMPLATE
@@ -686,3 +687,65 @@ class FixlistCrudViewTests(TestCase):
         self.assertNotContains(response, "reanalyze &amp; edit")
 
 
+
+
+class FixlistOtherHelperAccessTests(TestCase):
+    """Any logged-in helper can read another helper's fixlist; only the owner edits."""
+
+    def setUp(self):
+        self.owner = User.objects.create_user(username="alice", password="password123")
+        self.helper = User.objects.create_user(username="bob", password="password123")
+        self.fixlist = Fixlist.objects.create(
+            owner=self.owner, username="victim", content="fix-line", response="hello",
+        )
+        self.url = reverse("view_fixlist", args=[self.fixlist.pk])
+        self.client.force_login(self.helper)
+
+    def test_other_helper_sees_fixlist_read_only(self):
+        response = self.client.get(self.url)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertFalse(response.context["can_edit"])
+        self.assertContains(response, "fix-line")
+        self.assertContains(response, "read-only for you")
+        self.assertNotContains(response, 'value="update">save</button>')
+        self.assertNotContains(response, "reanalyze &amp; edit")
+        self.assertNotContains(response, "preview guest view")
+
+    def test_owner_still_gets_edit_controls(self):
+        self.client.force_login(self.owner)
+        response = self.client.get(self.url)
+
+        self.assertTrue(response.context["can_edit"])
+        self.assertContains(response, 'value="update">save</button>')
+        self.assertNotContains(response, "read-only for you")
+
+    def test_other_helper_cannot_modify(self):
+        for action in ("update", "delete", "protect", "disable_public"):
+            with self.subTest(action=action):
+                response = self.client.post(
+                    self.url, {"action": action, "content": "changed", "username": "x"},
+                )
+                self.assertRedirects(response, self.url)
+
+        self.fixlist.refresh_from_db()
+        self.assertEqual(self.fixlist.content, "fix-line")
+        self.assertEqual(self.fixlist.username, "victim")
+        self.assertIsNone(self.fixlist.deleted_at)
+        self.assertFalse(self.fixlist.is_protected)
+        self.assertTrue(self.fixlist.is_public)
+
+    def test_other_helpers_trashed_fixlist_is_hidden(self):
+        self.fixlist.deleted_at = timezone.now()
+        self.fixlist.save(update_fields=["deleted_at"])
+
+        self.assertEqual(self.client.get(self.url).status_code, 404)
+
+        self.client.force_login(self.owner)
+        self.assertEqual(self.client.get(self.url).status_code, 200)
+
+    def test_anonymous_is_redirected_to_login(self):
+        self.client.logout()
+        response = self.client.get(self.url)
+        self.assertEqual(response.status_code, 302)
+        self.assertIn(reverse("login"), response.url)

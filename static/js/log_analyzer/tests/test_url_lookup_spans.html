@@ -264,6 +264,84 @@ function lookupItemsFor(entry) {
 })();
 
 // ---------------------------------------------------------------------------
+// Firefox add-on IDs: highlighted on FF lines, looked up through the AMO redirect
+// ---------------------------------------------------------------------------
+function firefoxIds(line) {
+    return findHighlightSpans(line).filter((s) => s.type === 'firefox-ext-id').map((s) => s.text);
+}
+
+(function testFirefoxExtensionIds() {
+    const profile = 'C:\\Users\\Bob\\AppData\\Roaming\\Mozilla\\Firefox\\Profiles\\abc.default-release\\Extensions\\';
+    const cases = [
+        ['FF Extension: (uBlock Origin) - ' + profile + 'uBlock0@raymondhill.net.xpi [2024-01-01]',
+            'uBlock0@raymondhill.net'],
+        ['FF Extension: (Greasemonkey) - ' + profile + '{e4a8a97b-f2ed-450b-b12d-ee082ba24781}.xpi [2024-01-01]',
+            '{e4a8a97b-f2ed-450b-b12d-ee082ba24781}'],
+        ['FF Extension: (Unpacked) - ' + profile + 'x@y.com [2024-01-01]', 'x@y.com'],
+        ['FF Extension: (Form Autofill) - C:\\Program Files\\Mozilla Firefox\\browser\\features\\formautofill@mozilla.org.xpi [2024-01-01]',
+            'formautofill@mozilla.org'],
+        ['FF HKLM-x32\\...\\Firefox\\Extensions: [{82AF8DCA-6DE9-405D-BD5E-43525BDAD38A}] - C:\\Program Files (x86)\\Skype\\ext.xpi',
+            '{82AF8DCA-6DE9-405D-BD5E-43525BDAD38A}'],
+        ['FF HKU\\S-1-5-21-1\\...\\Firefox\\Extensions: [mozilla_cc3@internetdownloadmanager.com] - C:\\x\\idm.xpi',
+            'mozilla_cc3@internetdownloadmanager.com'],
+    ];
+    for (const [line, expected] of cases) {
+        const ids = firefoxIds(line);
+        assert('Firefox add-on id found: ' + expected, ids.length === 1 && ids[0] === expected, 'got ' + ids.join(', '));
+    }
+    const other = 'Task: {X} - System32\\Tasks\\Foo\\Extensions\\uBlock0@raymondhill.net.xpi';
+    assert('no Firefox id outside FF lines', firefoxIds(other).length === 0, firefoxIds(other).join(', '));
+})();
+
+(function testFirefoxLookupUrls() {
+    window.logAnalyzerConfig = { firefoxAddonRedirectUrlTemplate: '/api/firefox-addon/__ADDONID__/' };
+    const item = (label) => LOOKUP_KINDS['firefox-ext-id'].items.find((i) => i.label === label);
+    const id = '{e4a8a97b-f2ed-450b-b12d-ee082ba24781}';
+    const encoded = encodeURIComponent(id);
+    assert('extensionchecker goes through the AMO redirect',
+        item('extensionchecker').url(id) === '/api/firefox-addon/' + encoded + '/?to=extensionchecker',
+        item('extensionchecker').url(id));
+    assert('extensionsecurity goes through the AMO redirect',
+        item('extensionsecurity').url(id) === '/api/firefox-addon/' + encoded + '/?to=extensionsecurity',
+        item('extensionsecurity').url(id));
+    assert('addons.mozilla.org goes through the AMO redirect',
+        item('addons.mozilla.org').url(id) === '/api/firefox-addon/' + encoded + '/?to=amo',
+        item('addons.mozilla.org').url(id));
+    assert('Firefox lookup menu offers a copy item', LOOKUP_KINDS['firefox-ext-id'].items.some((i) => i.copy));
+    delete window.logAnalyzerConfig;
+})();
+
+(function testFirefoxIdInLineMenus() {
+    window.logAnalyzerConfig = { firefoxAddonRedirectUrlTemplate: '/api/firefox-addon/__ADDONID__/' };
+    const line = 'FF Extension: (uBlock Origin) - C:\\Users\\Bob\\AppData\\Roaming\\Mozilla\\Firefox'
+        + '\\Profiles\\abc.default-release\\Extensions\\uBlock0@raymondhill.net.xpi [2024-01-01]';
+    const items = lookupItemsFor({ line });
+    assert('copy and search menus list the Firefox add-on id',
+        items.includes('extension id=uBlock0@raymondhill.net'), items.join(' | '));
+
+    analyzedLines = [{ line }];
+    const trigger = document.createElement('button');
+    document.body.appendChild(trigger);
+    openLineSearchMenu(trigger, 0);
+    const labels = Array.from(document.querySelectorAll('.line-search-menu .line-copy-menu-item'))
+        .map((el) => el.textContent);
+    closeLineSearchMenu();
+    trigger.remove();
+    analyzedLines = [];
+    for (const target of ['addons.mozilla.org', 'extensionchecker', 'extensionsecurity']) {
+        assert('search menu offers ' + target + ' for the add-on',
+            labels.some((t) => t.includes(target) && t.includes('uBlock0@raymondhill.net')), labels.join(' | '));
+    }
+    const urls = firefoxAddonSearchItems(line).map((i) => i.url);
+    assert('search menu items go through the AMO redirect',
+        urls.join(' ') === ['amo', 'extensionchecker', 'extensionsecurity']
+            .map((t) => '/api/firefox-addon/uBlock0%40raymondhill.net/?to=' + t).join(' '),
+        urls.join(' '));
+    assert('no add-on items on other lines', firefoxAddonSearchItems('R1 foo; C:\\x.sys').length === 0);
+    delete window.logAnalyzerConfig;
+})();
+
+// ---------------------------------------------------------------------------
 // Summary
 // ---------------------------------------------------------------------------
 const summary = document.getElementById('summary');
