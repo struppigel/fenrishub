@@ -407,6 +407,41 @@ function assertEqual(description, actual, expected) {
         'open {FIXLISTLINK} now');
 })();
 
+// ---------------------------------------------------------------------------
+// {ACCOUNT_ADVICE}: the sections the server picked for the loaded log
+// (`account_advice` of the analysis; speech_suggestions.js keeps the last one
+// in lastAnalysisPayload, declared here instead).
+// ---------------------------------------------------------------------------
+let lastAnalysisPayload = null;
+
+(function testAccountAdvice() {
+    const frame = 'Intro\n\n{ACCOUNT_ADVICE}\n\n**Finally**';
+
+    lastAnalysisPayload = null;
+    assertEqual('{ACCOUNT_ADVICE} stays without an analysis', applySpeechPlaceholders(frame), frame);
+
+    lastAnalysisPayload = { lines: [], account_advice: null };
+    assertEqual('{ACCOUNT_ADVICE} stays for a log type without advice', applySpeechPlaceholders(frame), frame);
+
+    lastAnalysisPayload = { account_advice: { text: '**Steam**\n\n* Deauthorize', sections: [] } };
+    assertEqual('{ACCOUNT_ADVICE} becomes the sections',
+        applySpeechPlaceholders(frame), 'Intro\n\n**Steam**\n\n* Deauthorize\n\n**Finally**');
+
+    lastAnalysisPayload = { account_advice: { text: 'hi {USERNAME} {COUNTER}', sections: [] } };
+    setCurrentForumUsername('bob');
+    assertEqual('the sections are not scanned for other tokens',
+        applySpeechPlaceholders('{ACCOUNT_ADVICE}'), 'hi {USERNAME} {COUNTER}');
+
+    lastAnalysisPayload = { account_advice: { text: '', sections: [] } };
+    assertEqual('nothing fits: the token line and one blank line go',
+        applySpeechPlaceholders(frame), 'Intro\n\n**Finally**');
+    assertEqual('nothing fits, token at the end',
+        applySpeechPlaceholders('Intro\n\n{ACCOUNT_ADVICE}'), 'Intro\n');
+    assertEqual('nothing fits, token inside a line',
+        applySpeechPlaceholders('see: {ACCOUNT_ADVICE}.'), 'see: .');
+    lastAnalysisPayload = null;
+})();
+
 document.getElementById('summary').textContent =
     failed === 0 ? `ALL PASS (${passed})` : `${failed} FAILED, ${passed} passed`;
 document.getElementById('summary').className = failed === 0 ? 'pass' : 'fail';

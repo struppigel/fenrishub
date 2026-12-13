@@ -366,6 +366,7 @@
         <li><code>{UPLOADLINK_GENERAL}</code> - an upload link to the general channel, for when any helper may pick the log up.</li>
         <li><code>{UPLOADLINK_HELPER_PREFILLED}</code> and <code>{UPLOADLINK_GENERAL_PREFILLED}</code> - the same two links with <code>?u=</code> appended, which fills the forum username in on the upload form so the user does not have to type it.</li>
         <li><code>{COUNTER}</code> - the next step number.</li>
+        <li><code>{ACCOUNT_ADVICE}</code> - the "secure your accounts" sections that fit the loaded log, see below.</li>
         <li><code>{FIXLISTLINK}</code> - the share link of the fixlist the response belongs to.</li>
         <li><code>{FRSTPATH}</code> - the folder FRST was run from, read from the fixlist's source log.</li>
     </ul>
@@ -375,6 +376,14 @@
     <p>Everything that needs the forum user - <code>{USERNAME}</code> and the two <code>_PREFILLED</code> links - requires a loaded log. Without one, those placeholders are deliberately left in the text rather than filled with nothing, so you can see at a glance that they still need attention.</p>
 
     <p><code>{COUNTER}</code> counts across the whole reply rather than restarting for each speech, so you can build one numbered instruction list out of several speeches. A speech containing three <code>{COUNTER}</code> lines inserted into an empty response gives you 1, 2, 3; insert a second speech after it and its first <code>{COUNTER}</code> is 4. The count starts over at 1 whenever you insert into an empty response, so clearing the response is how you begin a fresh reply.</p>
+
+    <h3 id="account-advice">Account advice for infostealer cases</h3>
+
+    <p><code>{ACCOUNT_ADVICE}</code> writes the software-specific part of a "secure your accounts" reply for you. Put it in a speech between your own text, for example an intro, the general advice on email, banking and password managers, then <code>{ACCOUNT_ADVICE}</code>, then your closing words. When you insert the speech, the placeholder becomes one section for each account the log points to: Steam when Steam is installed, a crypto wallet section when MetaMask or Exodus is found, Discord, Telegram, game launchers, password managers, remote access tools, developer tools and many more. Sections that cover several programs name the ones found, e.g. "Crypto wallets (Exodus, MetaMask)".</p>
+
+    <p>The programs are found in the Installed Programs and Packages of Addition.txt, in the browser extensions of FRST.txt, and in the file paths of the other lines, which also catches portable programs such as a Telegram folder on the desktop. It works for FRST, Addition and FRST&amp;Addition logs. For other logs, or with no log loaded, the placeholder is left in the text. When nothing fits, the placeholder and its empty line are removed.</p>
+
+    <p>Services that cannot be seen in a log (email, banking, online shops) belong in your own text around the placeholder, so they are always part of the reply.</p>
 
     <h3 id="suggested-speeches">Suggested speeches</h3>
 

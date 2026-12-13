@@ -131,7 +131,50 @@ function applySpeechPlaceholders(text) {
     Object.keys(replacements).forEach((token) => {
         result = result.split(token).join(replacements[token]);
     });
-    return result;
+    // Last, so the generated sections are never scanned for other tokens.
+    return fillAccountAdvice(result);
+}
+
+// {ACCOUNT_ADVICE}: the software-specific sections of a "secure your accounts"
+// reply that fit the loaded log (Steam installed -> the Steam section, ...).
+// The server picks them (fixlist/account_advice.py) and serves them with the
+// analysis as `account_advice`, for FRST and Addition logs only; without one
+// (no log loaded, another log type) the token stays, like any token without a
+// value. When nothing fits, the token's line goes, and with it one of the
+// blank lines around it, so the reply keeps a single gap.
+const ACCOUNT_ADVICE_TOKEN = '{ACCOUNT_ADVICE}';
+
+function currentAccountAdvice() {
+    const payload = typeof lastAnalysisPayload !== 'undefined' ? lastAnalysisPayload : null;
+    const advice = payload && payload.account_advice;
+    return advice && typeof advice.text === 'string' ? advice : null;
+}
+
+function fillAccountAdvice(text) {
+    if (!text.includes(ACCOUNT_ADVICE_TOKEN)) {
+        return text;
+    }
+    const advice = currentAccountAdvice();
+    if (!advice) {
+        return text;
+    }
+    if (advice.text) {
+        return text.split(ACCOUNT_ADVICE_TOKEN).join(advice.text);
+    }
+    const lines = text.split('\n');
+    const kept = [];
+    for (let index = 0; index < lines.length; index += 1) {
+        if (lines[index].trim() !== ACCOUNT_ADVICE_TOKEN) {
+            kept.push(lines[index].split(ACCOUNT_ADVICE_TOKEN).join(''));
+            continue;
+        }
+        const blankBefore = kept.length > 0 && kept[kept.length - 1].trim() === '';
+        const blankAfter = index + 1 < lines.length && lines[index + 1].trim() === '';
+        if (blankBefore && blankAfter) {
+            index += 1;
+        }
+    }
+    return kept.join('\n');
 }
 
 // The other direction, used when a marked passage of an already written reply

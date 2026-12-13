@@ -20,6 +20,7 @@ from django.shortcuts import render
 from django.urls import reverse
 from django.utils.safestring import mark_safe
 
+from ..account_advice import attach_account_advice
 from ..analyzer import (
     analyze_log_text, parse_rule_for_line, parse_rule_line, inspect_line_matches,
     VALID_STATUSES,
@@ -220,9 +221,10 @@ def analyze_log_api(request):
                 uploaded_log.save(update_fields=UploadedLog.analysis_stat_update_fields())
         except Exception:
             logger.exception('Failed to refresh cached analysis for upload_id=%s', upload_id)
-    # After the cache write: tags are looked up per request, never cached.
+    # After the cache write: tags and the {ACCOUNT_ADVICE} sections are made
+    # per request, never cached.
     return JsonResponse(
-        attach_fact_info(attach_rule_tags(analysis, _viewer_line_hits(request))),
+        attach_account_advice(attach_fact_info(attach_rule_tags(analysis, _viewer_line_hits(request)))),
         json_dumps_params=ANALYSIS_JSON_PARAMS,
     )
 
@@ -250,7 +252,7 @@ def uploaded_log_cached_analysis_api(request, upload_id):
         return JsonResponse({'has_cache': False, 'payload': None, 'source_content_hash': None})
     return JsonResponse({
         'has_cache': True,
-        'payload': attach_fact_info(attach_rule_tags(payload, _viewer_line_hits(request))),
+        'payload': attach_account_advice(attach_fact_info(attach_rule_tags(payload, _viewer_line_hits(request)))),
         'source_content_hash': uploaded_log.content_hash,
     }, json_dumps_params=ANALYSIS_JSON_PARAMS)
 
