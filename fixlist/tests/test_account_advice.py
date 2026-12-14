@@ -76,11 +76,23 @@ class AccountAdviceTests(TestCase):
         self.assertEqual(_keys(_advice(EXODUS_TASK)), ['crypto'])
 
     def test_instagram_package_is_not_facebook(self):
-        self.assertEqual(_keys(_advice(INSTAGRAM)), ['instagram'])
+        advice = _advice(INSTAGRAM)
+        self.assertEqual(_keys(advice), ['instagram'])
+        self.assertIn('**Recovery codes**', advice['text'])
 
     def test_google_and_microsoft(self):
         onedrive = rf'Microsoft OneDrive (HKU\{SID}\...\OneDriveSetup.exe) (Version: 24.226 - Microsoft Corporation)'
-        self.assertEqual(_keys(_advice(CHROME, onedrive)), ['google', 'microsoft'])
+        advice = _advice(CHROME, onedrive)
+        self.assertEqual(_keys(advice), ['google', 'microsoft'])
+        for step in ('passkey', '**Disable forwarding**', '**Trash**'):
+            self.assertIn(step, advice['text'])
+
+    def test_samsung_account_apps(self):
+        package = (r'Samsung Flow -> C:\Program Files\WindowsApps'
+                   r'\SAMSUNGELECTRONICSCoLtd.SamsungFlux_4.9.0.0_x64__wyx1vj98g3asy [2024-12-01] (Samsung)')
+        for line in (_program('Samsung Notes', 'Samsung Electronics Co., Ltd.'), package):
+            with self.subTest(line=line):
+                self.assertEqual(_keys(_advice(line)), ['samsung'])
 
     def test_nothing_found_gives_empty_text(self):
         advice = _advice(_program('7-Zip 24.08 (x64)'), 'random line')
@@ -89,7 +101,7 @@ class AccountAdviceTests(TestCase):
     def test_lookalike_names_do_not_match(self):
         for name in ('Signal Hound Spike', 'Line 6 Helix', 'Steam Cleaner', 'Opera Mail', 'KeePassXC',
                      'Elementary OS Tools', 'Discordia Viewer', 'Telegraph Client', 'Origin Pro 2024',
-                     'Session Manager', 'Boxcryptor', 'Python Launcher'):
+                     'Session Manager', 'Boxcryptor', 'Python Launcher', 'Samsung Magician', 'Quick Share'):
             with self.subTest(name=name):
                 keys = _keys(_advice(_program(name)))
                 if name == 'KeePassXC':

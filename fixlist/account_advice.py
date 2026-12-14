@@ -52,7 +52,18 @@ def _bullets(*lines):
     return '\n'.join(f'* {line}' for line in lines)
 
 
-_SIGN_OUT_GENERIC = 'Use the option to sign out of all other sessions or devices, if there is one'
+# Meta Accounts Center steps shared by the Instagram and Facebook entries.
+_META_ACCOUNTS_CENTER = (
+    'In **Accounts Center** -> **Accounts**, make sure only your own Facebook and Instagram accounts are linked',
+    "In **Accounts Center** -> **Personal details** -> **Contact info**, remove every email address and phone "
+    "number that isn't yours",
+    "In **Password and security** -> **Two-factor authentication**, select each account and remove every "
+    "authentication app or security key that you didn't set up yourself",
+    'In the same place, open **Additional methods** -> **Recovery codes** and get new codes. This makes the old '
+    'codes invalid. Store the new ones somewhere safe',
+)
+
+_SIGN_OUT_GENERIC ='Use the option to sign out of all other sessions or devices, if there is one'
 
 # Chromium IDs of common wallet extensions (Chrome Web Store).
 _METAMASK_IDS = ('nkbihfbeogaeaoehlefnkodbefgpgknn', 'ejbalbakoplchlghecdalmeeeajnimhm')  # Chrome, Edge
@@ -84,13 +95,20 @@ CATALOG = (
         },
         text=_bullets(
             'Change your password and turn on 2-Step Verification: https://myaccount.google.com/security',
+            'On the same page, under **How you sign in to Google**, make sure **Recovery phone** and **Recovery email** '
+            "are yours, remove every passkey or security key you didn't create, and check **2-Step Verification** and "
+            "**Authenticator** for phone numbers or authenticators that aren't yours",
             "Sign out every device you don't recognize: https://myaccount.google.com/device-activity. "
             'When in doubt, sign out the infected computer too',
             "Remove apps you don't recognize: https://myaccount.google.com/connections",
             "Delete app passwords you didn't create: https://myaccount.google.com/apppasswords",
-            'In Gmail, click the **gear icon** -> **See all settings** and check **Forwarding and POP/IMAP**, '
-            '**Filters and Blocked Addresses** and **Accounts** (**Send mail as**, **Grant access to your account**) '
-            "for anything you didn't set up",
+            'In Gmail, click the **gear icon** -> **See all settings** -> **Filters and Blocked Addresses**. Delete every '
+            "filter you didn't create, especially filters that delete, archive or mark as read emails from Google, "
+            'Facebook, Instagram, Samsung or your bank, and make sure none of these senders is blocked',
+            "In **Forwarding and POP/IMAP**, remove any forwarding address you don't know, select **Disable forwarding** "
+            'and click **Save Changes** at the bottom',
+            "In **Accounts**, check **Send mail as** and **Grant access to your account** for anything you didn't set up",
+            'Look in your **Trash** and **Spam** folders for security emails you never saw',
             'YouTube channels belong to the Google account: also check **YouTube Studio** -> **Settings** -> '
             "**Permissions** for people you didn't add",
         ),
@@ -133,6 +151,28 @@ CATALOG = (
         text=_bullets(
             'Change your password and check your trusted phone numbers: https://account.apple.com -> **Sign-In and Security**',
             "In **Devices**, select every device you don't recognize and choose **Remove from Account**",
+        ),
+    ),
+    AdviceEntry(
+        key='samsung',
+        title='**Samsung account**',
+        apps={
+            'Samsung Account': App(programs=r'^Samsung Account\b'),
+            'Samsung Notes': App(programs=r'^Samsung Notes\b'),
+            'Samsung Flow': App(programs=r'^Samsung Flow\b'),
+            'Samsung Cloud': App(programs=r'^Samsung Cloud\b'),
+            'Samsung Smart Switch': App(programs=r'^Samsung Smart Switch\b'),
+            'Samsung Quick Share': App(programs=r'^Samsung Quick Share\b'),
+            'Samsung Settings': App(programs=r'^Samsung Settings\b'),
+            'Galaxy Buds': App(programs=r'^(?:Samsung )?Galaxy Buds\b'),
+            # Publisher prefix of Samsung's Store packages ("SAMSUNGELECTRONICSCoLtd.SamsungNotes_...").
+            'Samsung Store app': App(programs=r'^SAMSUNGELECTRONICSCo'),
+        },
+        text=_bullets(
+            'Sign in at https://account.samsung.com (or on your phone: **Settings** -> tap your name at the top) '
+            'and change your password',
+            "Check the list of devices signed in to your Samsung account and remove every device that isn't yours",
+            'Make sure the recovery email, phone number and two-step verification all belong to you',
         ),
     ),
     AdviceEntry(
@@ -448,12 +488,11 @@ CATALOG = (
         title='**Instagram**',
         apps={'Instagram': App(programs=r'^Instagram\b|^Facebook\.Instagram')},
         text=_bullets(
-            'In the app, go to **Profile** -> **☰** -> **Accounts Center** -> **Password and security**. Change '
-            'your password and turn on **Two-factor authentication**',
+            'In the app, go to **Profile** -> **☰** -> **Accounts Center** -> **Password and security** (in a '
+            'browser: https://accountscenter.facebook.com). Change your password and turn on **Two-factor authentication**',
             "In **Where you're logged in**, select your account, tap **Select devices to log out** and log out every "
             "device that isn't your current phone",
-            'In **Accounts Center** -> **Personal details** -> **Contact info**, make sure the email address and '
-            'phone number are yours',
+            *_META_ACCOUNTS_CENTER,
         ),
     ),
     AdviceEntry(
@@ -465,11 +504,11 @@ CATALOG = (
         },
         text=_bullets(
             'In the app, go to **Menu (☰)** -> **Settings & privacy** -> **Accounts Center** -> **Password and '
-            'security**. Change your password and turn on **Two-factor authentication**',
+            'security** (in a browser: https://accountscenter.facebook.com). Change your password and turn on '
+            '**Two-factor authentication**',
             "In **Where you're logged in**, select your account, tap **Select devices to log out** and log out every "
             "device that isn't your current phone",
-            'In **Accounts Center** -> **Personal details** -> **Contact info**, make sure the email address and '
-            'phone number are yours',
+            *_META_ACCOUNTS_CENTER,
             'Tell your friends that scam messages sent from your account (e.g. fake MrBeast giveaways) did not come '
             'from you and that they should not click the links or pictures. Anyone who did should check their own accounts',
             'If you manage Facebook pages or ad accounts, check **Business settings** -> **People** for people you didn\'t add',
