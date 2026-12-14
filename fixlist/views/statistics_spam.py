@@ -9,6 +9,7 @@ from collections import Counter
 
 from django.db.models import Count, Max, Q
 
+from ..forum_names import distinct_names, name_key
 from ..models import SpamFilterHit, SpamFilterRule, UploadedLogStat
 from .statistics import TRUNC_BY_GRANULARITY, _as_local_date, _bucket_label, _percent
 
@@ -105,6 +106,18 @@ def _top(qs, field):
     return [{'name': row[field], 'count': row['n']} for row in rows]
 
 
+def _top_forum_names(qs):
+    """_top of the forum usernames, one row per forum user (names ignore case),
+    shown in the spelling most of its hits carry."""
+    spellings = {}
+    rows = qs.exclude(forum_username='').values('forum_username').annotate(n=Count('id')).order_by()
+    for row in rows:
+        spellings.setdefault(name_key(row['forum_username']), {})[row['forum_username']] = row['n']
+    users = [(distinct_names(counts)[0], sum(counts.values())) for counts in spellings.values()]
+    users.sort(key=lambda user: (-user[1], user[0]))
+    return [{'name': name, 'count': count} for name, count in users[:TOP_N]]
+
+
 def _length_buckets(qs):
     aggregates = {}
     for index, (_label, low, high) in enumerate(LENGTH_BUCKETS):
@@ -164,7 +177,7 @@ def spam_stats(start_dt, end_dt, axis, granularity, tz):
         'upload_share_percent': _percent(totals['spam_uploads'], totals['spam_uploads'] + kept_uploads),
         'rules': rules,
         'series': _series(qs, axis, granularity, tz, names, charted),
-        'usernames': _top(qs, 'forum_username'),
+        'usernames': _top_forum_names(qs),
         'filenames': _top(qs, 'original_filename'),
         'log_types': _top(qs, 'log_type'),
         'lengths': _length_buckets(qs),

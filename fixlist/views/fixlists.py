@@ -20,6 +20,7 @@ from django.utils import timezone
 
 from .. import trash
 from ..fix_message import effective_fix_message
+from ..forum_names import distinct_names_of, name_q, spelled_as
 from ..models import Fixlist, AccessLog, UploadedLog
 from .guest import deny_guests
 from .utils import _purge_old_trash, collect_selected_ids, get_valid_client_ip, non_empty_params, redirect_preserving_filters, check_missing_ids
@@ -48,7 +49,7 @@ def _build_fixlists_listing_context(request, *, deleted: bool) -> dict:
     base_qs = Fixlist.objects.filter(owner=request.user, deleted_at__isnull=not deleted)
     fixlists_qs = base_qs
     if username_filter:
-        fixlists_qs = fixlists_qs.filter(username=username_filter)
+        fixlists_qs = fixlists_qs.filter(name_q('username', username_filter))
     if search_query:
         fixlists_qs = fixlists_qs.filter(
             Q(username__icontains=search_query) | Q(share_token__icontains=search_query)
@@ -58,13 +59,14 @@ def _build_fixlists_listing_context(request, *, deleted: bool) -> dict:
 
     page_obj = Paginator(fixlists_qs, 10).get_page(request.GET.get('page'))
 
+    # One entry per forum user, whatever case its fixlists spell it in.
+    all_usernames = distinct_names_of(base_qs, 'username')
+    if username_filter:
+        username_filter = spelled_as(username_filter, all_usernames)
+
     pagination_params = non_empty_params(
         u=username_filter,
         q=search_query,
-    )
-
-    all_usernames = (
-        base_qs.values_list('username', flat=True).distinct().order_by('username')
     )
 
     return {

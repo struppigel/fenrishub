@@ -17,6 +17,7 @@ import time
 import mmh3
 from django.utils import timezone
 
+from .forum_names import name_key, name_q
 from .machine_signals import RAN_BY_WORDS
 from .log_types import (
     DEFAULT_RULE_LOG_TYPES, default_rule_log_types, is_analyzed_log_type, rule_applies_to, scope_label, scope_payload,
@@ -1455,6 +1456,10 @@ class UploadedLog(AnalysisCountsBase):
 
     class Meta:
         ordering = ['-created_at']
+        indexes = [
+            # Forum usernames are compared case-insensitively (forum_names.name_q).
+            models.Index(Lower('forum_username'), name='uploadedlog_forum_name_ci'),
+        ]
 
     def __str__(self):
         return f'{self.upload_id} ({self.forum_username})'
@@ -2367,6 +2372,7 @@ class InfectionCase(models.Model):
             models.Index(fields=['owner', '-created_at']),
             models.Index(fields=['username', '-created_at']),
             models.Index(fields=['deleted_at']),
+            models.Index(Lower('username'), name='infectioncase_username_ci'),
         ]
 
     def __str__(self):
@@ -2449,21 +2455,24 @@ class InfectionCase(models.Model):
 
     @classmethod
     def clean_extra_usernames(cls, names, main_username=''):
-        """Stripped, deduplicated other usernames without the main one (exact
-        comparison, as everywhere for case usernames); at most
-        MAX_EXTRA_USERNAMES, 1-255 characters each."""
+        """Stripped, deduplicated other usernames without the main one (ignoring
+        case, as everywhere for forum usernames); at most MAX_EXTRA_USERNAMES,
+        1-255 characters each."""
         if isinstance(names, str):
             names = names.split(',')
         result = []
+        seen = {name_key(main_username)}
         for name in names or []:
             name = (name or '').strip()[:255]
-            if name and name != main_username and name not in result:
+            if name and name_key(name) not in seen:
+                seen.add(name_key(name))
                 result.append(name)
         return result[:cls.MAX_EXTRA_USERNAMES]
 
     def set_extra_usernames(self, names):
         """Replace the other usernames (see clean_extra_usernames). Returns the stored list."""
         cleaned = self.clean_extra_usernames(names, self.username)
+        # Exact spellings: a name typed in another case replaces its row.
         self.extra_usernames.exclude(username__in=cleaned).delete()
         existing = set(self.extra_usernames.values_list('username', flat=True))
         InfectionCaseUsername.objects.bulk_create(
@@ -2474,15 +2483,15 @@ class InfectionCase(models.Model):
 
     @staticmethod
     def username_q(username, prefix=''):
-        """Q for cases whose main or other username is exactly `username`
-        (use with .distinct(): the other names are a join)."""
-        return Q(**{f'{prefix}username': username}) | Q(**{f'{prefix}extra_usernames__username': username})
+        """Q for cases whose main or other username is `username` (a name or
+        names), ignoring case (use with .distinct(): the other names are a join)."""
+        return name_q(f'{prefix}username', username) | name_q(f'{prefix}extra_usernames__username', username)
 
 
 class InfectionCaseUsername(models.Model):
     """Another forum username of an infection case (the main one is
-    InfectionCase.username). Matched exactly, like the main one: new logs,
-    fixlists and responses of any of the case's names join it."""
+    InfectionCase.username). Matched ignoring case, like the main one: new
+    logs, fixlists and responses of any of the case's names join it."""
 
     case = models.ForeignKey(InfectionCase, on_delete=models.CASCADE, related_name='extra_usernames')
     username = models.CharField(max_length=255, db_index=True)
@@ -2490,7 +2499,10 @@ class InfectionCaseUsername(models.Model):
     class Meta:
         ordering = ['id']
         constraints = [
-            models.UniqueConstraint(fields=['case', 'username'], name='infection_case_username_unique'),
+            models.UniqueConstraint(F('case'), Lower('username'), name='infection_case_username_ci_unique'),
+        ]
+        indexes = [
+            models.Index(Lower('username'), name='infectioncaseusername_ci'),
         ]
 
     def __str__(self):
@@ -2693,9 +2705,9 @@ class AnalysisTiming(models.Model):
 
 
 def stat_username(value):
-    """A forum username as the stats key it: stripped and lowercased, like the
-    case-insensitive related-logs lookup. '' for none."""
-    return (value or '').strip().lower()
+    """A forum username as the stats key it: forum_names.name_key (stripped and
+    lowercased). '' for none."""
+    return name_key(value)
 
 
 def _uploaded_log_stat_metadata(instance):

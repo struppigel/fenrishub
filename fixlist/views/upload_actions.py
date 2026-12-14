@@ -5,6 +5,7 @@ from django.contrib import messages
 from django.urls import reverse
 
 from .. import trash
+from ..forum_names import name_key
 from ..models import UploadedLog
 from ..permissions import user_can_delete_uploaded_log, user_can_restore_uploaded_log
 from ..upload_utils import (
@@ -210,12 +211,17 @@ def run_merge_flow(request, selected_ids: list, scope_qs, *, confirming: bool, c
         messages.error(request, error_message)
         return on_error()
 
-    usernames = sorted({log.forum_username for log in ordered_logs})
+    # One choice per forum user (names that differ only in case are one user),
+    # spelled as its first log in merge order spells it.
+    by_key = {}
+    for log in ordered_logs:
+        by_key.setdefault(name_key(log.forum_username), log.forum_username)
+    usernames = sorted(by_key.values(), key=lambda name: (name_key(name), name))
     if confirming:
-        if selected_username not in usernames:
+        if name_key(selected_username) not in by_key:
             messages.error(request, 'Invalid username selection.')
             return on_error()
-        username = selected_username
+        username = by_key[name_key(selected_username)]
     elif len(usernames) > 1:
         return render(request, 'merge_username_selection.html', {
             'selected_logs': ordered_logs,

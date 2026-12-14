@@ -46,9 +46,9 @@ class CaseUsernamesTests(TestCase):
         self.assertTrue(InfectionCaseLog.objects.filter(case=case, uploaded_log=log).exists())
         other = make_log('new-stranger', 'stranger')
         self.assertFalse(InfectionCaseLog.objects.filter(case=case, uploaded_log=other).exists())
-        # Exact match, like the main username.
+        # Ignoring case, like the main username.
         upper = make_log('new-upper', 'SECOND')
-        self.assertFalse(InfectionCaseLog.objects.filter(case=case, uploaded_log=upper).exists())
+        self.assertTrue(InfectionCaseLog.objects.filter(case=case, uploaded_log=upper).exists())
 
     def test_new_fixlist_of_another_username_joins_the_case(self):
         case = self.create(other_usernames='second')

@@ -12,6 +12,7 @@ from ..machine_signals import (  # noqa: F401 (re-exported)
     KIND_COMPUTER, KIND_DISK, KIND_HW, KIND_PROFILE, KIND_SID, STRONG_KINDS, SYSTEM_DIFFERENT, SYSTEM_LIKELY, SYSTEM_SAME,
     SYSTEM_SIGNAL_CHARS, SYSTEM_UNKNOWN, compare, compare_with_reason, extract_signals, log_signals,
 )
+from ..forum_names import name_q
 from ..models import InfectionCaseLog, UploadedLog, UploadedLogMachineSignal
 
 logger = logging.getLogger(__name__)
@@ -54,7 +55,7 @@ def related_upload_ids(uploaded_log, user):
     name = (uploaded_log.forum_username or '').strip()
     if name:
         ids = list(
-            UploadedLog.objects.filter(forum_username__iexact=name, deleted_at__isnull=True)
+            UploadedLog.objects.filter(name_q('forum_username', name), deleted_at__isnull=True)
             .exclude(pk=uploaded_log.pk).values_list('pk', flat=True)
         )
         return ids, SCOPE_USER, name

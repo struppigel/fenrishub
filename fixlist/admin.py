@@ -21,6 +21,7 @@ from .analyzer import (
 from .rule_sets import invalidate_for_rule_owner, set_forced_private
 from .tagging import auto_tag_rules
 from .upload_utils import start_reanalysis_process, start_rebuild_rows_process
+from .forum_names import name_key, name_q
 from .username_merge import clean_forum_username, rename_forum_usernames, same_user_groups
 
 
@@ -1066,13 +1067,14 @@ class UploadedLogAdmin(admin.ModelAdmin):
             if target is None:
                 self.message_user(request, 'The new name must be 1-100 characters.', level=messages.ERROR)
                 return HttpResponseRedirect(page_url)
-            old_names = [name for name in names if name != target]
+            # Names are compared ignoring case (forum_names).
+            old_names = [name for name in names if name_key(name) != name_key(target)]
             if not old_names:
                 self.message_user(request, 'Choose at least one name other than the new one.', level=messages.ERROR)
                 return HttpResponseRedirect(page_url)
-            known = set(UploadedLog.objects.live().filter(forum_username__in=old_names)
-                        .values_list('forum_username', flat=True))
-            unknown = [name for name in old_names if name not in known]
+            known = {name_key(name) for name in UploadedLog.objects.live().filter(name_q('forum_username', old_names))
+                     .values_list('forum_username', flat=True)}
+            unknown = [name for name in old_names if name_key(name) not in known]
             if unknown:
                 self.message_user(
                     request, f'No logs are uploaded under {", ".join(unknown)}.', level=messages.ERROR,

@@ -12,6 +12,7 @@ from django.utils.http import urlencode
 from django.views.decorators.http import require_http_methods
 
 from ..api_params import is_truthy
+from ..forum_names import distinct_names_of, name_key, name_q
 from ..models import (
     Fixlist,
     InfectionCase,
@@ -44,13 +45,7 @@ def _case_queryset_for_user(user):
 
 
 def _available_case_usernames_for_user(user):
-    return list(
-        get_action_scoped_uploads(user)
-        .live()
-        .values_list('forum_username', flat=True)
-        .distinct()
-        .order_by('forum_username')
-    )
+    return distinct_names_of(get_action_scoped_uploads(user).live(), 'forum_username')
 
 
 def _build_case_timeline(case):
@@ -266,9 +261,9 @@ def _seed_case_items(case, user):
         log_scope = UploadedLog.objects.live()
     else:
         log_scope = get_action_scoped_uploads(user).live()
-    scoped_logs = list(log_scope.filter(forum_username__in=names).defer('content'))
+    scoped_logs = list(log_scope.filter(name_q('forum_username', names)).defer('content'))
     owned_fixlists = list(
-        Fixlist.objects.filter(owner=user, deleted_at__isnull=True, username__in=names)
+        Fixlist.objects.filter(name_q('username', names), owner=user, deleted_at__isnull=True)
     )
     # Responses are separate items, so seeding has to link them too or
     # "add all items" quietly leaves them out.
@@ -348,9 +343,9 @@ def _selected_items_for_case_request(request, case):
     logs = list(scoped_uploads)
     fixlists = list(scoped_fixlists)
 
-    case_names = set(case.all_usernames())
-    mismatched_logs = [log for log in logs if log.forum_username not in case_names]
-    mismatched_fixlists = [fixlist for fixlist in fixlists if fixlist.username not in case_names]
+    case_keys = {name_key(name) for name in case.all_usernames()}
+    mismatched_logs = [log for log in logs if name_key(log.forum_username) not in case_keys]
+    mismatched_fixlists = [fixlist for fixlist in fixlists if name_key(fixlist.username) not in case_keys]
 
     return {
         'logs': logs,
@@ -422,12 +417,7 @@ def infection_cases_view(request):
 @require_http_methods(['GET', 'POST'])
 def create_infection_case_view(request):
     username_choices = _available_case_usernames_for_user(request.user)
-    all_username_choices = list(
-        UploadedLog.objects.live()
-        .values_list('forum_username', flat=True)
-        .distinct()
-        .order_by('forum_username')
-    )
+    all_username_choices = distinct_names_of(UploadedLog.objects.live(), 'forum_username')
 
     if request.method == 'POST':
         username = (request.POST.get('username') or '').strip()

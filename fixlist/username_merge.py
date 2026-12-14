@@ -1,6 +1,7 @@
 """One forum user under several forum names: find the names whose logs come
 from the same machine (machine_signals, the same rules as
-case_correlations.same_machine_logs) and rename them to one.
+case_correlations.same_machine_logs) and rename them to one. Names that only
+differ in case are one name already (forum_names).
 
 - same_user_groups: the admin's "same users" page.
 - rename_forum_usernames: whole names, everywhere (logs, fixlists, cases,
@@ -8,13 +9,13 @@ case_correlations.same_machine_logs) and rename them to one.
 - rename_logs: only some logs (the related-logs tab of a log page).
 """
 
-from collections import defaultdict
+from collections import Counter, defaultdict
 
 from django.db import transaction
-from django.db.models import Count, Max, Q
 from django.utils import timezone
 
 from .case_correlations import stored_signals
+from .forum_names import distinct_names, name_key, name_q
 from .machine_signals import KIND_COMPUTER, KIND_HW, STRONG_KINDS, SYSTEM_DIFFERENT, compare
 from .models import (
     Fixlist,
@@ -89,11 +90,14 @@ def same_user_groups(max_names_per_key=MAX_NAMES_PER_KEY):
     'cases'}], 'evidence': [label], 'last_upload'}]. A pair of names joins
     only if their newest logs sharing the signal aren't a different system
     by the full comparison."""
+    # Names by name_key: spellings of one name are one name.
     live = {}
     created = {}
+    spellings = defaultdict(set)
     for pk, name, created_at in UploadedLog.objects.live().values_list('pk', 'forum_username', 'created_at'):
-        live[pk] = name
+        live[pk] = name_key(name)
         created[pk] = created_at
+        spellings[live[pk]].add(name)
     keys = _machine_keys(live)
     # {(name a, name b, newest log of a, newest log of b): evidence kinds}
     pair_evidence = defaultdict(set)
@@ -129,8 +133,8 @@ def same_user_groups(max_names_per_key=MAX_NAMES_PER_KEY):
     for name in groups.parent:
         members[groups.find(name)].add(name)
 
-    all_names = sorted(set().union(*members.values()))
-    details = _name_details(all_names)
+    all_keys = set().union(*members.values())
+    details = _name_details(sorted(name for key in all_keys for name in spellings[key]))
     result = []
     for root, names in members.items():
         rows = sorted((details[name] for name in names), key=lambda row: (-row['logs'], row['name'].lower()))
@@ -144,33 +148,42 @@ def same_user_groups(max_names_per_key=MAX_NAMES_PER_KEY):
 
 
 def _name_details(names):
-    """{name: row} with the live log, fixlist and case counts of each name."""
-    logs = UploadedLog.objects.live().filter(forum_username__in=names)
-    details = {
-        row['forum_username']: {
-            'name': row['forum_username'], 'logs': row['count'], 'last_upload': row['last'],
-            'samples': [], 'fixlists': 0, 'cases': 0,
-        }
-        for row in logs.values('forum_username').annotate(count=Count('pk'), last=Max('created_at'))
-    }
-    for name, upload_id in logs.order_by('-created_at', '-pk').values_list('forum_username', 'upload_id'):
-        if len(details[name]['samples']) < SAMPLE_UPLOADS:
-            details[name]['samples'].append(upload_id)
-    for row in (
-        Fixlist.objects.filter(deleted_at__isnull=True, username__in=names)
-        .values('username').annotate(count=Count('pk'))
+    """{name key: row} with the live log, fixlist and case counts of each of
+    `names` (spellings), all spellings of a name together; the row's 'name' is
+    the spelling most of its logs carry."""
+    logs = UploadedLog.objects.live().filter(name_q('forum_username', names))
+    details = {}
+    spellings = defaultdict(Counter)
+    rows = logs.order_by('-created_at', '-pk').values_list('forum_username', 'upload_id', 'created_at')
+    for name, upload_id, created_at in rows.iterator(chunk_size=2000):
+        key = name_key(name)
+        spellings[key][name] += 1
+        row = details.get(key)
+        if row is None:
+            row = details[key] = {
+                'name': name, 'logs': 0, 'last_upload': created_at, 'samples': [], 'fixlists': 0, 'cases': 0,
+            }
+        row['logs'] += 1
+        if len(row['samples']) < SAMPLE_UPLOADS:
+            row['samples'].append(upload_id)
+    for key, counts in spellings.items():
+        details[key]['name'] = distinct_names(counts)[0]
+    for name in Fixlist.objects.filter(name_q('username', names), deleted_at__isnull=True).values_list(
+        'username', flat=True,
     ):
-        details[row['username']]['fixlists'] = row['count']
+        if name_key(name) in details:
+            details[name_key(name)]['fixlists'] += 1
     case_names = defaultdict(set)
     cases = InfectionCase.objects.filter(deleted_at__isnull=True)
-    for case_pk, name in cases.filter(username__in=names).values_list('pk', 'username'):
-        case_names[name].add(case_pk)
+    for case_pk, name in cases.filter(name_q('username', names)).values_list('pk', 'username'):
+        case_names[name_key(name)].add(case_pk)
     for case_pk, name in InfectionCaseUsername.objects.filter(
-        case__deleted_at__isnull=True, username__in=names,
+        name_q('username', names), case__deleted_at__isnull=True,
     ).values_list('case_id', 'username'):
-        case_names[name].add(case_pk)
-    for name, case_pks in case_names.items():
-        details[name]['cases'] = len(case_pks)
+        case_names[name_key(name)].add(case_pk)
+    for key, case_pks in case_names.items():
+        if key in details:
+            details[key]['cases'] = len(case_pks)
     return details
 
 
@@ -194,35 +207,35 @@ def _rekey_stats(model, field, source_pks, old_names, new_name):
 
 def rename_forum_usernames(old_names, new_name):
     """Rename whole forum names to `new_name`: their logs (trashed ones too),
-    fixlists, infection cases (main and other usernames) and stats rows.
-    Returns {'logs', 'fixlists', 'cases'} counts. Raises ValueError for an
-    invalid new name."""
+    fixlists, infection cases (main and other usernames) and stats rows, in
+    every spelling (names are compared ignoring case; an old name that is the
+    new one ignoring case is left out). Returns {'logs', 'fixlists', 'cases'}
+    counts. Raises ValueError for an invalid new name."""
     new_name = clean_forum_username(new_name)
     if new_name is None:
         raise ValueError(f'The new name must be 1-{FORUM_USERNAME_MAX_LENGTH} characters.')
-    old_names = sorted({name for name in old_names if name and name != new_name})
+    old_names = sorted({name.strip() for name in old_names if name and name_key(name) != name_key(new_name)})
+    old_keys = {name_key(name) for name in old_names}
     if not old_names:
         return {'logs': 0, 'fixlists': 0, 'cases': 0}
     now = timezone.now()
     with transaction.atomic():
-        log_pks = list(UploadedLog.objects.filter(forum_username__in=old_names).values_list('pk', flat=True))
+        log_pks = list(UploadedLog.objects.filter(name_q('forum_username', old_names)).values_list('pk', flat=True))
         UploadedLog.objects.filter(pk__in=log_pks).update(forum_username=new_name, updated_at=now)
         _rekey_stats(UploadedLogStat, 'forum_username', log_pks, old_names, new_name)
 
-        fixlist_pks = list(Fixlist.objects.filter(username__in=old_names).values_list('pk', flat=True))
+        fixlist_pks = list(Fixlist.objects.filter(name_q('username', old_names)).values_list('pk', flat=True))
         Fixlist.objects.filter(pk__in=fixlist_pks).update(username=new_name)
         _rekey_stats(FixlistStat, 'username', fixlist_pks, old_names, new_name)
 
-        cases = InfectionCase.objects.filter(
-            Q(username__in=old_names) | Q(extra_usernames__username__in=old_names),
-        ).distinct()
+        cases = InfectionCase.objects.filter(InfectionCase.username_q(old_names)).distinct()
         case_count = 0
         for case in cases:
             extras = case.extra_username_list()
-            if case.username in old_names:
+            if name_key(case.username) in old_keys:
                 case.username = new_name
                 case.save(update_fields=['username', 'updated_at'])
-            case.set_extra_usernames([new_name if name in old_names else name for name in extras])
+            case.set_extra_usernames([new_name if name_key(name) in old_keys else name for name in extras])
             case_count += 1
     return {'logs': len(log_pks), 'fixlists': len(fixlist_pks), 'cases': case_count}
 

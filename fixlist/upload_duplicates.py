@@ -19,6 +19,7 @@ then the oldest. Work is done on value rows, never on log content.
 
 from django.db.models import Q
 
+from .forum_names import name_key, name_q
 from .log_types import LOG_TYPE_ADDITION, LOG_TYPE_FRST, LOG_TYPE_FRST_AND_ADDITION
 
 DUPLICATE_ROW_FIELDS = (
@@ -75,7 +76,7 @@ def duplicate_groups(rows):
         if row['content_hash']:
             by_hash.setdefault(row['content_hash'], []).append(row['pk'])
         if row['scan_date'] is not None and row['forum_username']:
-            by_scan.setdefault((row['forum_username'].lower(), row['scan_date']), []).append(row)
+            by_scan.setdefault((name_key(row['forum_username']), row['scan_date']), []).append(row)
     for pks in by_hash.values():
         for pk in pks[1:]:
             union(pks[0], pk)
@@ -125,7 +126,7 @@ def duplicate_info_for(uploads, live_uploads):
         related |= Q(content_hash__in=hashes)
     for upload in uploads:
         if upload.scan_date is not None and upload.forum_username:
-            related |= Q(forum_username__iexact=upload.forum_username, scan_date=upload.scan_date)
+            related |= name_q('forum_username', upload.forum_username) & Q(scan_date=upload.scan_date)
     rows = live_uploads.filter(related).order_by().values(*DUPLICATE_ROW_FIELDS)
     wanted = {upload.pk for upload in uploads}
     return {pk: value for pk, value in duplicate_groups(rows).items() if pk in wanted}

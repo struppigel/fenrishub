@@ -68,6 +68,7 @@ from ..api_params import (
 from ..log_types import (
     ANALYZED_LOG_TYPES, LOG_TYPE_NAME_RE, LOG_TYPE_SPOR, normalize_log_type_selection, rule_scope_log_type,
 )
+from ..forum_names import name_q
 from ..models import (
     ClassificationRule, Fact, FactRule, FixlistSnippet, InfectionCase, InfectionCaseLog, RuleCondition, RuleTag,
     Speech, TagCategory, UploadedLog,
@@ -359,7 +360,7 @@ def api_uploads(request):
         uploads = filter_uploads_by_text(uploads, search_query)
     username = (request.GET.get('username') or '').strip()
     if username:
-        uploads = uploads.filter(forum_username__iexact=username)
+        uploads = uploads.filter(name_q('forum_username', username))
     try:
         uploads = apply_upload_scope(uploads, request.GET)
         dedupe = flag_param(request.GET, 'dedupe')
@@ -1427,10 +1428,10 @@ def api_user(request, forum_username):
         return _not_found()
     limit = int_param(request.GET, 'limit', LIST_MAX_LIMIT, 1, LIST_MAX_LIMIT)
 
-    uploads = _live_uploads().filter(forum_username__iexact=forum_username)
+    uploads = _live_uploads().filter(name_q('forum_username', forum_username))
     own_cases = (
         InfectionCase.objects.filter(
-            Q(username__iexact=forum_username) | Q(extra_usernames__username__iexact=forum_username),
+            InfectionCase.username_q(forum_username),
             owner=request.user,
             deleted_at__isnull=True,
         )

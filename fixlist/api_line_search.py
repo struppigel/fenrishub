@@ -27,6 +27,7 @@ from django.core.cache import cache
 
 from . import frst_extractors as ex
 from .fact_index import FactIndex
+from .forum_names import name_key
 from .models import Fact, UploadedLog
 from .tagging import attach_rule_tags
 from .upload_utils import get_fresh_cached_analysis
@@ -375,7 +376,7 @@ def find_matching_logs(search, scoped, *, needed, count_all, hidden_pks=()):
             continue
         total_logs += 1
         total_lines += result['hit_count']
-        usernames.add((username or '').lower())
+        usernames.add(name_key(username))
         if len(pks) <= SEARCH_MAX_MATCHES:
             pks.append(pk)
         if not count_all and len(pks) >= needed:

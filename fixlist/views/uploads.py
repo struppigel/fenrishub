@@ -24,6 +24,7 @@ from ..fact_service import logs_with_facts, unanalyzed_filter
 from ..file_hashes import HASH_LOG_TYPES
 from ..log_types import LOG_TYPE_SPOR, is_analyzed_log_type
 from ..forms import UploadedLogForm
+from ..forum_names import distinct_names_of, name_key, name_q, spelled_as
 from ..log_converters import convert_log_to_response
 from ..log_highlighting import (
     HighlightResult, Stat, apply_analysis_statuses, highlight_log, line_reasons, render_highlighted_html,
@@ -393,7 +394,7 @@ def _build_uploads_listing_context(request, *, deleted: bool) -> dict:
     if spam_only:
         uploads = uploads.filter(is_spam=True)
     if username_filter:
-        uploads = uploads.filter(forum_username=username_filter)
+        uploads = uploads.filter(name_q('forum_username', username_filter))
     if log_type_filter:
         uploads = uploads.filter(log_type=log_type_filter)
     rule_set_key = resolve_user_rule_set_key(request.user)
@@ -426,19 +427,17 @@ def _build_uploads_listing_context(request, *, deleted: bool) -> dict:
         if deleted:
             uploaded_log.can_restore = user_can_restore_uploaded_log(request.user, uploaded_log)
 
+    # One entry per forum user, whatever case its logs spell it in.
+    all_usernames = distinct_names_of(list_visible_uploads.filter(**deleted_filter), 'forum_username')
+    if username_filter:
+        username_filter = spelled_as(username_filter, all_usernames)
+
     pagination_params = non_empty_params(
         u=username_filter,
         channel=channel if channel != default_channel else None,
         type=log_type_filter,
         q=search_query,
         spam='1' if spam_only else None,
-    )
-
-    all_usernames = (
-        list_visible_uploads.filter(**deleted_filter)
-        .values_list('forum_username', flat=True)
-        .distinct()
-        .order_by('forum_username')
     )
 
     return {
@@ -736,7 +735,7 @@ RENAME_MACHINE_LOGS_LIMIT = 100
 def _machine_rename_split(user, uploaded_log, machine_logs):
     """(logs the user may rename to the log's forum name, how many others
     differ but are assigned to another helper)."""
-    differing = [log for log in machine_logs if log.forum_username != uploaded_log.forum_username]
+    differing = [log for log in machine_logs if name_key(log.forum_username) != name_key(uploaded_log.forum_username)]
     allowed = [log for log in differing if user_can_rename_uploaded_log(user, log)]
     return allowed, len(differing) - len(allowed)
 
