@@ -1,5 +1,6 @@
-"""Normal Spor logs end the lines its aggressive whitelist (-aggressive, a
-command line trial) would hide with " ~". FenrisHub reads such a line as if
+"""Spor logs of 0.10.0 to 0.21.0 end the lines its aggressive whitelist
+(-aggressive, a command line trial) would hide with " ~" (0.22.0 hides them
+with the normal whitelist; old logs keep the mark). FenrisHub reads such a line as if
 the mark were not there: parsing, Spor entries and paths, rules made from the
 line and rule matches; the analysis payload keeps the line as the log has it."""
 
