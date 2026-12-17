@@ -12,7 +12,8 @@ from django.test import SimpleTestCase
 from ..correlations.spor_self import self_links, self_status
 from .. import spor_log
 from ..correlations.spor_source import (
-    _ACCOUNT_EVENT_RES, _ACCOUNT_MEMBER_RE, _DEFENDER_PROCESS_RE, _HISTORY_RE, _path_key, _text_entries, _text_path, build,
+    _ACCOUNT_EVENT_RES, _ACCOUNT_MEMBER_RE, _DEFENDER_PROCESS_RE, _HISTORY_RE, _exclusion_targets, _path_key, _text_entries,
+    _text_path, build,
 )
 
 LOCAL = 'C:\\Users\\anna\\AppData\\Local'
@@ -306,6 +307,13 @@ class EntryTests(SimpleTestCase):
 
 class ReviewFixTests(SimpleTestCase):
     """What the code review of these links found."""
+
+    def test_an_old_exclusion_ends_before_its_details(self):
+        # Spor 0.21.0: an Autodetect hit on an excluded folder names the exclusion, then the family.
+        self.assertEqual(_exclusion_targets(f'Defender exclusion (Paths (policy)): {EXCLUDED} => NWHStealer: miner folder'),
+                         [(EXCLUDED, 'folder')])
+        self.assertEqual(_exclusion_targets(f'Defender exclusion (Paths): {EXCLUDED}'), [(EXCLUDED, 'folder')])
+        self.assertEqual(_exclusion_targets(f'Defender exclusion (Processes (policy)): {PAY}'), [(PAY, 'file')])
 
     def test_an_mplog_records_flags_are_no_part_of_its_path(self):
         links = self_links('spor', SPOR)

@@ -678,8 +678,12 @@ _EXCLUSIONS_FOLDED_RE = re.compile(
     r'Defender exclusions added or changed: (.{1,400}?) \(((?:Paths|Processes|TemporaryPaths)[^()]{0,200}'
     r'(?:\(policy\)[^()]{0,200})*)\)$'
 )
-# An exclusion set before the time window ("Defender exclusion (Paths (policy)): C:\x").
-_EXCLUSION_OLD_RE = re.compile(r'Defender exclusion \(((?:Paths|Processes|TemporaryPaths)(?: \(policy\))?)\): (.{1,400})$')
+# An exclusion set before the time window ("Defender exclusion (Paths (policy)): C:\x");
+# Spor 0.21.0's Autodetect hit on an excluded folder has details after it
+# ("Defender exclusion (Paths (policy)): C:\x => Family: note").
+_EXCLUSION_OLD_RE = re.compile(
+    r'Defender exclusion \(((?:Paths|Processes|TemporaryPaths)(?: \(policy\))?)\): (.{1,400}?)(?: => .{0,400})?$'
+)
 # MPLog records in DEFENDER and TIMELINE ("[DEF] MPLog: ..."): "DETECTIONEVENT
 # MPSOURCE_REALTIME <threat> file:C:\x.exe;file:C:\y.dll;service:X;",
 # "DETECTION_ADD#1 <threat> file:C:\x.exe PropBag [...]", an archive's
