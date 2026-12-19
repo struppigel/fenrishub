@@ -8,7 +8,7 @@ from .. import trash
 from ..forum_names import name_key
 from ..models import UploadedLog
 from ..permissions import user_can_delete_uploaded_log, user_can_restore_uploaded_log
-from ..rule_sets import visible_uploads
+from ..rule_sets import is_rule_restricted, visible_uploads
 from ..upload_utils import (
     soft_delete_uploaded_log, restore_uploaded_log, execute_merge,
     resolve_ordered_logs_for_merge, schedule_analysis_stats_recalc,
@@ -83,6 +83,9 @@ def unassign_upload(user, uploaded_log) -> tuple[bool, str]:
     upload_id = uploaded_log.upload_id
     if uploaded_log.recipient_user_id is None:
         return False, f'Upload {upload_id} is already unassigned.'
+    if is_rule_restricted(user):
+        # Training mode shows only the helper's own logs: an unassigned log is out of their reach.
+        return False, f"You can't unassign {upload_id} in training mode."
     if not user_can_delete_uploaded_log(user, uploaded_log):
         return False, f'Only the assigned helper can unassign {upload_id}.'
     uploaded_log.recipient_user = None

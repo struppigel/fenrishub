@@ -230,7 +230,7 @@
                 {% include 'partials/upload_filter_hidden_inputs.html' %}
                 <button type="submit" class="action-btn" title="assign this upload to you (take over)">assign</button>
             </form>
-            {% elif uploaded_log.recipient_user == request.user %}
+            {% elif uploaded_log.recipient_user == request.user and not channel_locked %}
             <form method="post" action="{% url 'uploaded_logs' %}">
                 {% csrf_token %}
                 <input type="hidden" name="action" value="unassign_to_general">

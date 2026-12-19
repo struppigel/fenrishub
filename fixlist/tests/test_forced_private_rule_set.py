@@ -10,7 +10,7 @@ from django.test import RequestFactory, TestCase
 from django.urls import reverse
 
 from ..analyzer import invalidate_rule_buckets_cache
-from ..case_correlations import SCOPE_USER, correlation_scope_key, related_upload_ids
+from ..case_correlations import SCOPE_CASE, SCOPE_USER, correlation_scope_key, related_upload_ids
 from ..models import (
     ApiToken,
     ClassificationRule,
@@ -19,6 +19,7 @@ from ..models import (
     Fixlist,
     InfectionCase,
     InfectionCaseLog,
+    InfectionCaseNote,
     RuleTag,
     SiteConfig,
     UploadedLog,
@@ -34,6 +35,7 @@ from ..rule_sets import (
     visible_uploads,
 )
 from ..tagging import found_tags_by_upload
+from ..views.fixlists import _resolve_save_time_placeholders
 from .factories import make_rule, make_superuser, make_uploaded_log, make_user
 
 SHARED_LINE = 'TEAM-ONLY-MALWARE-LINE'
@@ -323,6 +325,30 @@ class ForcedLogVisibilityTests(ForcedPrivateTestBase):
         # The forum-user scope's cache row is the forced helper's own.
         self.assertEqual(correlation_scope_key(SCOPE_USER, self.trainee), f'user:{self.trainee.pk}')
         self.assertEqual(correlation_scope_key(SCOPE_USER, self.mentor), 'user')
+        # So is the case scope's: rows stored before the helper was forced are never served.
+        self.assertEqual(correlation_scope_key(SCOPE_CASE, self.trainee), f'case:{self.trainee.pk}:own')
+        self.assertEqual(correlation_scope_key(SCOPE_CASE, self.mentor), f'case:{self.mentor.pk}')
+
+    def test_own_log_cannot_be_unassigned(self):
+        for url in (reverse('uploaded_logs'), reverse('view_uploaded_log', args=['own-log'])):
+            self.client.post(url, {'action': 'unassign_to_general', 'upload_id': 'own-log'})
+            self.own.refresh_from_db()
+            self.assertEqual(self.own.recipient_user_id, self.trainee.pk, url)
+        page = self.client.get(reverse('view_uploaded_log', args=['own-log']))
+        self.assertNotContains(page, 'value="unassign_to_general"')
+        self.assertNotContains(self.client.get(reverse('uploaded_logs')), 'value="unassign_to_general"')
+
+    def test_frst_path_is_not_read_from_a_hidden_source_log(self):
+        self.mentors.content = 'Running from C:\\Users\\victim\\Desktop\nmore'
+        self.mentors.save(update_fields=['content'])
+        fixlist = Fixlist.objects.create(
+            owner=self.trainee, username='victim', content='x', source_uploaded_log=self.mentors,
+            response='run it from {FRSTPATH}',
+        )
+        request = RequestFactory().get('/')
+        request.user = self.trainee
+        _resolve_save_time_placeholders(request, fixlist)
+        self.assertIn('{FRSTPATH}', fixlist.response)
 
     def test_own_case_shows_only_own_logs(self):
         case = InfectionCase.objects.create(owner=self.trainee, username='victim', auto_assign_new_items=False)
@@ -336,6 +362,18 @@ class ForcedLogVisibilityTests(ForcedPrivateTestBase):
         names = zipfile.ZipFile(io.BytesIO(response.content)).namelist()
         self.assertEqual(len(names), 1)
         self.assertNotIn('mentor', ''.join(names))
+
+    def test_notes_on_hidden_logs_are_hidden(self):
+        case = InfectionCase.objects.create(owner=self.trainee, username='victim', auto_assign_new_items=False)
+        InfectionCaseLog.objects.create(case=case, uploaded_log=self.own)
+        hidden_link = InfectionCaseLog.objects.create(case=case, uploaded_log=self.mentors)
+        note = InfectionCaseNote.objects.create(case=case, anchor_log=hidden_link, content='MINER-IN-TASKS')
+        InfectionCaseNote.objects.create(case=case, anchor_note=note, content='REPLY-TO-HIDDEN')
+        InfectionCaseNote.objects.create(case=case, content='FREE-NOTE')
+        response = self.client.get(reverse('view_infection_case', args=[case.case_id]))
+        self.assertNotContains(response, 'MINER-IN-TASKS')
+        self.assertNotContains(response, 'REPLY-TO-HIDDEN')
+        self.assertContains(response, 'FREE-NOTE')
 
     def test_other_helpers_cases_are_not_found(self):
         case = InfectionCase.objects.create(owner=self.mentor, username='victim', auto_assign_new_items=False)

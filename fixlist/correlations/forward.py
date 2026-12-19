@@ -126,12 +126,14 @@ def _own_defender_detections(uploaded_log):
 
 def correlation_scope_key(scope, user):
     """The CorrelationCache key of a related_upload_ids scope for `user`: a
-    case scope is the viewer's own; the forum-user scope is shared, except
-    for a restricted helper, who sees only their own logs in it."""
+    case scope is the viewer's own; the forum-user scope is shared. A
+    restricted helper sees only their own logs in either, so both get keys of
+    their own: rows stored before they were restricted are never served."""
+    restricted = is_rule_restricted(user)
     if scope == SCOPE_CASE and user is not None:
-        return f'case:{user.pk}'
+        return f'case:{user.pk}:own' if restricted else f'case:{user.pk}'
     if scope == SCOPE_USER:
-        return f'user:{user.pk}' if is_rule_restricted(user) else 'user'
+        return f'user:{user.pk}' if restricted else 'user'
     return 'self'
 
 
@@ -199,7 +201,10 @@ def correlations_for_upload(uploaded_log, user=None):
         }
         _store(uploaded_log, scope_key, signature, answer)
         try:
-            sync_stat_correlated_hashes(uploaded_log.pk, correlated_sha256s(answer))
+            # A restricted helper's answer leaves out the logs they may not
+            # see; the site-wide stats keep the full one.
+            if not is_rule_restricted(user):
+                sync_stat_correlated_hashes(uploaded_log.pk, correlated_sha256s(answer))
         except Exception:
             logger.exception('Storing correlated hashes in stats failed for %s', uploaded_log.upload_id)
         return answer

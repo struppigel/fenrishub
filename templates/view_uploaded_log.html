@@ -293,7 +293,7 @@
             {% csrf_token %}
             {% if not uploaded_log.recipient_user %}
             <button type="submit" name="action" value="assign_to_me" style="padding: 2px 8px;">assign</button>
-            {% elif uploaded_log.recipient_user == user %}
+            {% elif uploaded_log.recipient_user == user and can_unassign %}
             <button type="submit" name="action" value="unassign_to_general" style="padding: 2px 8px;">unassign</button>
             {% endif %}
         </form>

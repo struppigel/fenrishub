@@ -680,6 +680,8 @@ def view_uploaded_log(request, upload_id):
         # The summary tab: the highlighter's summary or stats, or the tags found.
         'has_summary': bool(highlight is not None and highlight.has_summary) or bool(rule_tags),
         'has_info_tabs': True,
+        # Training mode: an unassigned log would leave the helper's view.
+        'can_unassign': not is_rule_restricted(request.user),
     })
 
 

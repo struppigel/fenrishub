@@ -189,6 +189,8 @@ def _resolve_save_time_placeholders(request, fixlist):
     replacements = {'{FIXLISTLINK}': _share_url(request, fixlist)}
     if '{FRSTPATH}' in text and fixlist.source_uploaded_log_id:
         source = fixlist.source_uploaded_log
+        if source is not None and not can_see_upload(request.user, source):
+            source = None
         frst_path = _extract_frst_run_path((source.content if source else '') or '')
         if frst_path:
             replacements['{FRSTPATH}'] = frst_path

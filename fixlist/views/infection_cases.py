@@ -62,10 +62,15 @@ def _build_case_timeline(case, user=None):
     # InfectionCaseLog pks whose log is still present (not soft-deleted). A note
     # anchored to a log not in this set has lost its anchor and floats instead.
     present_log_link_pks = set()
+    # Links to logs `user` may not see: notes anchored there are left out too.
+    hidden_log_link_pks = set()
 
     for link in case.log_links.select_related('uploaded_log').defer('uploaded_log__content').all():
         uploaded_log = link.uploaded_log
-        if uploaded_log.deleted_at is not None or not can_see_upload(user, uploaded_log):
+        if uploaded_log.deleted_at is not None:
+            continue
+        if not can_see_upload(user, uploaded_log):
+            hidden_log_link_pks.add(link.pk)
             continue
         present_log_link_pks.add(link.pk)
         base_items.append(
@@ -130,9 +135,12 @@ def _build_case_timeline(case, user=None):
 
     def _resolve_anchor(note, seen):
         # -> ('log'|'fixlist'|'response', link_pk) | ('note', live_note_pk) | ('float', None)
+        #    | ('hidden', None)
         if note.anchor_log_id is not None:
             if note.anchor_log_id in present_log_link_pks:
                 return ('log', note.anchor_log_id)
+            if note.anchor_log_id in hidden_log_link_pks:
+                return ('hidden', None)
             return ('float', None)
         if note.anchor_fixlist_id is not None:
             if note.anchor_fixlist_id in present_fixlist_link_pks:
@@ -175,6 +183,8 @@ def _build_case_timeline(case, user=None):
             'note': note,
         }
         kind, target_pk = _resolve_anchor(note, set())
+        if kind == 'hidden':
+            continue
         if kind in anchored_by_kind:
             anchored_by_kind[kind].setdefault(target_pk, []).append(note_dict)
         else:
