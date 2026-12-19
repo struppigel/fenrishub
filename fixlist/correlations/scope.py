@@ -14,6 +14,7 @@ from ..machine_signals import (  # noqa: F401 (re-exported)
 )
 from ..forum_names import name_q
 from ..models import InfectionCaseLog, UploadedLog, UploadedLogMachineSignal
+from ..rule_sets import is_rule_restricted, visible_uploads
 
 logger = logging.getLogger(__name__)
 
@@ -33,7 +34,8 @@ def related_upload_ids(uploaded_log, user):
     The other live logs of the viewer's own live cases that contain the
     upload (scope 'case'); if there are none, every other live log of the same
     forum user, any age, case-insensitive (scope 'user', name = the forum
-    username); else nothing.
+    username); else nothing. Only logs the viewer may see
+    (rule_sets.visible_uploads); a None user (background work) sees all.
 
     The forum username is whatever the uploader typed (anonymous uploads
     included), so the 'user' scope trusts it; accepted as a known risk."""
@@ -45,9 +47,11 @@ def related_upload_ids(uploaded_log, user):
             ).values_list('case_id', flat=True)
         )
         if case_ids:
+            case_logs = InfectionCaseLog.objects.filter(case_id__in=case_ids, uploaded_log__deleted_at__isnull=True)
+            if is_rule_restricted(user):
+                case_logs = case_logs.filter(uploaded_log__recipient_user=user)
             ids = list(
-                InfectionCaseLog.objects.filter(case_id__in=case_ids, uploaded_log__deleted_at__isnull=True)
-                .exclude(uploaded_log=uploaded_log)
+                case_logs.exclude(uploaded_log=uploaded_log)
                 .values_list('uploaded_log_id', flat=True)
                 .distinct()
             )
@@ -55,7 +59,7 @@ def related_upload_ids(uploaded_log, user):
     name = (uploaded_log.forum_username or '').strip()
     if name:
         ids = list(
-            UploadedLog.objects.filter(name_q('forum_username', name), deleted_at__isnull=True)
+            visible_uploads(user, UploadedLog.objects.filter(name_q('forum_username', name), deleted_at__isnull=True))
             .exclude(pk=uploaded_log.pk).values_list('pk', flat=True)
         )
         return ids, SCOPE_USER, name
@@ -135,12 +139,13 @@ SAME_MACHINE_LABELS = {
 }
 
 
-def same_machine_logs(uploaded_log, exclude_pks=(), limit=20):
+def same_machine_logs(uploaded_log, exclude_pks=(), limit=20, user=None):
     """[(upload pk, [labels])] of live logs outside `exclude_pks` that look
     like they come from the upload's machine, newest first: a shared machine
     SID or Disk ID, or the same computer name together with the same
     hardware; never one the full comparison calls a different system. For
-    logs uploaded under another forum name (or none). Never raises."""
+    logs uploaded under another forum name (or none). Only logs `user` may
+    see (rule_sets.visible_uploads); None sees all. Never raises."""
     try:
         own = {}
         for kind, value in UploadedLogMachineSignal.objects.filter(upload=uploaded_log).values_list('kind', 'value'):
@@ -179,7 +184,7 @@ def same_machine_logs(uploaded_log, exclude_pks=(), limit=20):
         if not matched:
             return []
         newest = list(
-            UploadedLog.objects.filter(pk__in=list(matched)).order_by('-created_at', '-pk')
+            visible_uploads(user, UploadedLog.objects.filter(pk__in=list(matched))).order_by('-created_at', '-pk')
             .values_list('pk', flat=True)[:limit * 2]
         )
         theirs = stored_signals(newest)

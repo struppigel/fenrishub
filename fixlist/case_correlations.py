@@ -58,7 +58,8 @@ from .correlations.timing import (
     _TIMING_TIME_FORMAT, TIMING_WINDOW,
 )
 from .correlations.forward import (
-    cached_correlations, _compute, correlated_sha256s, CORRELATION_VERSION, correlations_for_upload, _empty,
+    cached_correlations, _compute, correlated_sha256s, CORRELATION_VERSION, correlation_scope_key,
+    correlations_for_upload, _empty,
     _fresh_payload, _lookup, _own_defender_detections, _signature, _store,
 )
 from .correlations.reverse import (

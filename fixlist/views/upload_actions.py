@@ -8,6 +8,7 @@ from .. import trash
 from ..forum_names import name_key
 from ..models import UploadedLog
 from ..permissions import user_can_delete_uploaded_log, user_can_restore_uploaded_log
+from ..rule_sets import visible_uploads
 from ..upload_utils import (
     soft_delete_uploaded_log, restore_uploaded_log, execute_merge,
     resolve_ordered_logs_for_merge, schedule_analysis_stats_recalc,
@@ -96,7 +97,7 @@ def _flash(request, ok: bool, message: str) -> None:
 
 def handle_delete_action(request, upload_id: str, action_scope_uploads) -> HttpResponse:
     """Handle single upload deletion (move to trash)."""
-    uploaded_log = get_object_or_404(UploadedLog, upload_id=upload_id, deleted_at__isnull=True)
+    uploaded_log = get_object_or_404(visible_uploads(request.user), upload_id=upload_id, deleted_at__isnull=True)
     _flash(request, *trash_upload(request.user, uploaded_log))
     return redirect_preserving_filters(request, 'uploaded_logs')
 
@@ -122,7 +123,7 @@ def handle_delete_selected_action(request, selected_ids: list, action_scope_uplo
         return redirect_preserving_filters(request, 'uploaded_logs')
 
     selected_logs = list(
-        UploadedLog.objects.filter(upload_id__in=selected_ids, deleted_at__isnull=True).defer('content')
+        visible_uploads(request.user).filter(upload_id__in=selected_ids, deleted_at__isnull=True).defer('content')
     )
     found_ids = {entry.upload_id for entry in selected_logs}
     if resp := check_missing_ids(request, selected_ids, found_ids,
@@ -148,7 +149,7 @@ def handle_restore_selected_action(request, selected_ids: list) -> HttpResponse:
         return redirect_preserving_filters(request, 'uploads_trash')
 
     selected_logs = list(
-        UploadedLog.objects.filter(upload_id__in=selected_ids, deleted_at__isnull=False).defer('content')
+        visible_uploads(request.user).filter(upload_id__in=selected_ids, deleted_at__isnull=False).defer('content')
     )
     found_ids = {entry.upload_id for entry in selected_logs}
     if resp := check_missing_ids(request, selected_ids, found_ids,
@@ -172,7 +173,7 @@ def handle_delete_permanent_selected_action(request, selected_ids: list) -> Http
         return redirect_preserving_filters(request, 'uploads_trash')
 
     selected_logs = list(
-        UploadedLog.objects.filter(upload_id__in=selected_ids, deleted_at__isnull=False).defer('content')
+        visible_uploads(request.user).filter(upload_id__in=selected_ids, deleted_at__isnull=False).defer('content')
     )
     found_ids = {entry.upload_id for entry in selected_logs}
     if resp := check_missing_ids(request, selected_ids, found_ids,
@@ -294,7 +295,7 @@ def handle_confirm_mergealyze_action(request, selected_ids: list, action_scope_u
 
 def handle_copy_to_me_action(request, upload_id: str, action_scope_uploads) -> HttpResponse:
     """Handle copying an upload assigned to another user to the current user."""
-    uploaded_log = get_object_or_404(UploadedLog, upload_id=upload_id, deleted_at__isnull=True)
+    uploaded_log = get_object_or_404(visible_uploads(request.user), upload_id=upload_id, deleted_at__isnull=True)
     if uploaded_log.recipient_user_id is None:
         messages.error(request, f'Upload {upload_id} is not assigned — use assign instead.')
         return redirect_preserving_filters(request, 'uploaded_logs')
@@ -336,7 +337,8 @@ def handle_rescan_stats_selected_action(request, selected_ids: list, action_scop
     # Rescan only recomputes derived stats/log-type — it never changes ownership
     # or classifications — so it's safe to run on any visible log, including those
     # assigned to other helpers (which fall outside the caller's action scope).
-    for uploaded_log in UploadedLog.objects.live().filter(upload_id__in=selected_ids).iterator():
+    live = visible_uploads(request.user, UploadedLog.objects.live())
+    for uploaded_log in live.filter(upload_id__in=selected_ids).iterator():
         try:
             # The type first: the analysis uses the rules scoped to it.
             uploaded_log.recalculate_log_type()

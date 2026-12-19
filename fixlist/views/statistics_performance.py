@@ -11,6 +11,7 @@ first recorded on; there is nothing to show before that.
 from django.urls import reverse
 
 from ..models import AnalysisTiming, UploadedLog
+from ..rule_sets import is_rule_restricted, visible_uploads
 from .statistics import _as_local_date, _bucket_label, _bucket_start
 
 SLOWEST_N = 10
@@ -45,7 +46,7 @@ def _speed(row):
     return row['duration_ms'] * 1000 / row['line_count']
 
 
-def performance_stats(start_dt, end_dt, axis, granularity, tz):
+def performance_stats(start_dt, end_dt, axis, granularity, tz, user=None):
     """The performance tab's context: headline numbers, the speed per bucket
     (overall and per log type), a table per log type and the
     slowest scans in the range."""
@@ -120,13 +121,18 @@ def performance_stats(start_dt, end_dt, axis, granularity, tz):
         })
 
     slowest = sorted(rows, key=lambda row: -row['duration_ms'])[:SLOWEST_N]
-    existing = set(UploadedLog.objects.live().filter(
-        upload_id__in=[row['upload_id'] for row in slowest if row['upload_id']],
+    slowest_ids = [row['upload_id'] for row in slowest if row['upload_id']]
+    existing = set(visible_uploads(user, UploadedLog.objects.live()).filter(
+        upload_id__in=slowest_ids,
     ).values_list('upload_id', flat=True))
+    # A restricted helper sees the ids of their own logs only (rule_sets.visible_uploads).
+    shown_ids = None
+    if is_rule_restricted(user):
+        shown_ids = set(visible_uploads(user).filter(upload_id__in=slowest_ids).values_list('upload_id', flat=True))
     slowest_rows = [
         {
             'created_at': row['created_at'],
-            'upload_id': row['upload_id'],
+            'upload_id': row['upload_id'] if shown_ids is None or row['upload_id'] in shown_ids else '',
             'url': reverse('view_uploaded_log', args=[row['upload_id']]) if row['upload_id'] in existing else '',
             'log_type': row['log_type'],
             'line_count': row['line_count'],

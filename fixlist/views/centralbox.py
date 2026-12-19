@@ -28,6 +28,7 @@ from ..correlation_keys import line_path_keys
 from ..file_hashes import is_md5, is_sha256
 from ..log_types import LOG_TYPE_SPOR
 from ..models import HashVerdict, RuleTag, UploadedLog, UploadedLogFileHash
+from ..rule_sets import visible_uploads
 from ..status_types import dominant_status
 from ..tagging import centralbox_tags_by_sha, tag_implications, with_implied
 from ..validators import PayloadValidator
@@ -185,7 +186,7 @@ def add_hash_summary(highlight, uploaded_log, context):
 @require_http_methods(['POST'])
 def centralbox_upload_check_api(request, upload_id):
     """Look up the log's automatic hashes that have no fresh verdict yet."""
-    uploaded_log = get_object_or_404(UploadedLog, upload_id=upload_id)
+    uploaded_log = get_object_or_404(visible_uploads(request.user), upload_id=upload_id)
     shas = centralbox.auto_hashes_of([uploaded_log.pk])
     result = centralbox.check_hashes(
         shas, max_calls=PAGE_CHECK_MAX_CALLS, deadline_seconds=PAGE_CHECK_DEADLINE_SECONDS,
@@ -240,7 +241,9 @@ def _json_hash_and_log(request):
     sha = str(data.get('sha256') or '').strip().lower()
     if not (is_sha256(sha) or is_md5(sha)):
         return None, None, PayloadValidator.error_response('sha256 must be a SHA-256 (64 hex) or MD5 (32 hex) hash.')
-    uploaded_log = get_object_or_404(UploadedLog, upload_id=str(data.get('upload_id') or '').strip())
+    uploaded_log = get_object_or_404(
+        visible_uploads(request.user), upload_id=str(data.get('upload_id') or '').strip(),
+    )
     if not _hash_in_log(uploaded_log, sha):
         return None, None, PayloadValidator.error_response('That hash is not in this log.', status=404)
     return sha, uploaded_log, None
@@ -303,7 +306,7 @@ def centralbox_suggestions_api(request):
     upload_id = (request.GET.get('upload_id') or '').strip()
     if not upload_id:
         return JsonResponse(empty)
-    uploaded_log = UploadedLog.objects.filter(upload_id=upload_id).first()
+    uploaded_log = visible_uploads(request.user).filter(upload_id=upload_id).first()
     if uploaded_log is None or uploaded_log.log_type not in UploadedLog.ANALYZED_LOG_TYPES:
         return JsonResponse(empty)
     try:
@@ -402,7 +405,7 @@ def case_correlations_api(request):
     Related: the viewer's own cases with the log, else the same forum user's
     logs. Database and local parsing only; empty when there is nothing to tell."""
     upload_id = (request.GET.get('upload_id') or '').strip()
-    uploaded_log = UploadedLog.objects.filter(upload_id=upload_id).first() if upload_id else None
+    uploaded_log = visible_uploads(request.user).filter(upload_id=upload_id).first() if upload_id else None
     if uploaded_log is None:
         return JsonResponse({'scope': '', 'name': '', 'correlations': {}, 'statuses': {}, 'notes': {}})
     if uploaded_log.log_type not in UploadedLog.ANALYZED_LOG_TYPES:
@@ -619,7 +622,7 @@ def spor_self_links_api(request):
     upload_id = (request.GET.get('upload_id') or '').strip()
     line = (request.GET.get('line') or '').strip()
     # The content (up to a few MB) only on a cache miss of for_upload.
-    uploaded_log = UploadedLog.objects.filter(upload_id=upload_id, log_type=LOG_TYPE_SPOR).only(
+    uploaded_log = visible_uploads(request.user).filter(upload_id=upload_id, log_type=LOG_TYPE_SPOR).only(
         'pk', 'upload_id', 'log_type', 'content_hash',
     ).first() if upload_id else None
     if uploaded_log is None or not line.isdigit():

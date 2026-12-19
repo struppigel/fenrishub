@@ -4,7 +4,8 @@ Full-text search across uploaded log contents.
 Reached from the profile menu rather than the main nav: looking up an indicator
 across every stored log is an occasional task, not part of the daily uploads
 workflow. Searches all non-trashed logs regardless of channel, mirroring the
-existing detail/diff/download views which are also unscoped.
+existing detail/diff/download views which are also unscoped; a restricted
+helper searches only their own logs (rule_sets.visible_uploads).
 """
 
 import hashlib
@@ -27,6 +28,7 @@ from ..fact_service import facts_found_by_upload, logs_with_facts, parse_fact_id
 from ..models import ClassificationRule, Fact, UploadedLog
 from ..rule_sets import (
     SHARED_RULE_SET_KEY, home_rule_set_key, is_restricted_key, is_rule_restricted, resolve_user_rule_set_key,
+    visible_uploads,
 )
 from ..rule_usage import first_decided_line, logs_deciding_rules
 from ..tagging import (
@@ -141,27 +143,32 @@ def _first_hit(content, matcher):
     return None
 
 
-def _base_queryset():
-    return UploadedLog.objects.live()
+def _base_queryset(user=None):
+    """The logs a search by `user` looks in (rule_sets.visible_uploads); None: all live logs."""
+    return visible_uploads(user, UploadedLog.objects.live())
 
 
 def _search_cache_key(
     query, use_regex, case_sensitive, log_type, limit, tag_ids=(), rule_set_key='', fact_ids=(), rule_ids=(),
+    user=None,
 ):
-    """Cache key for one search. Hashed because queries are arbitrary user text."""
+    """Cache key for one search. Hashed because queries are arbitrary user text.
+    A restricted helper's searches (over their own logs only) get keys of their own."""
     tags, facts, rules = (','.join(str(pk) for pk in sorted(ids)) for ids in (tag_ids, fact_ids, rule_ids))
+    viewer = f'own:{user.pk}' if is_rule_restricted(user) else ''
     digest = hashlib.md5(
-        f'{int(use_regex)}|{int(case_sensitive)}|{limit}|{log_type}|{tags}|{facts}|{rules}|{rule_set_key}|{query}'
-        .encode('utf-8')
+        f'{int(use_regex)}|{int(case_sensitive)}|{limit}|{log_type}|{tags}|{facts}|{rules}|{rule_set_key}|{viewer}|'
+        f'{query}'.encode('utf-8')
     ).hexdigest()
     return f'log-search-ids:{digest}'
 
 
 def search_matching_log_ids(
     query, use_regex, limit, case_sensitive=False, log_type='',
-    tag_ids=(), rule_set_key=SHARED_RULE_SET_KEY, fact_ids=(), rule_ids=(),
+    tag_ids=(), rule_set_key=SHARED_RULE_SET_KEY, fact_ids=(), rule_ids=(), user=None,
 ):
-    """Find logs whose content matches `query`, that contain every tag in
+    """Find logs `user` may see (rule_sets.visible_uploads; None: all) whose
+    content matches `query`, that contain every tag in
     `tag_ids` and every fact in `fact_ids`, and that every rule in `rule_ids` decides.
 
     Returns ``(log_ids, truncated, error, matcher, tag_unanalyzed_count)``.
@@ -190,14 +197,14 @@ def search_matching_log_ids(
             return [], False, error, None, 0
 
     cache_key = _search_cache_key(
-        query, use_regex, case_sensitive, log_type, limit, tag_ids, rule_set_key, fact_ids, rule_ids,
+        query, use_regex, case_sensitive, log_type, limit, tag_ids, rule_set_key, fact_ids, rule_ids, user,
     )
     cached = cache.get(cache_key)
     if cached is not None:
         cached_ids, cached_truncated, cached_unanalyzed = cached
         return cached_ids, cached_truncated, None, matcher, cached_unanalyzed
 
-    scoped = _base_queryset()
+    scoped = _base_queryset(user)
     if log_type:
         scoped = scoped.filter(log_type=log_type)
 
@@ -251,15 +258,16 @@ def search_matching_log_ids(
     return log_ids, truncated, None, matcher, tag_unanalyzed_count
 
 
-def _logs_in_id_order(log_ids, *, with_content=False):
+def _logs_in_id_order(log_ids, *, with_content=False, user=None):
     """Fetch logs for `log_ids`, preserving the given order.
 
     Re-applies the not-trashed filter so ids from a cached result set can never
-    resurrect a log that has been deleted since the search ran.
+    resurrect a log that has been deleted since the search ran, and keeps only
+    logs `user` may see (None: all).
     """
     if not log_ids:
         return []
-    logs = _base_queryset().filter(id__in=log_ids).select_related(
+    logs = _base_queryset(user).filter(id__in=log_ids).select_related(
         'recipient_user', 'recipient_user__fenris_profile'
     )
     if not with_content:
@@ -272,7 +280,7 @@ def _read_search_params(request):
     """Read the search term, its mode toggles, the log type filter and the
     tag, fact and rule filters."""
     log_type = request.GET.get('type', '').strip()
-    if log_type not in available_log_types():
+    if log_type not in available_log_types(request.user):
         log_type = ''
     return (
         request.GET.get('q', '').strip(),
@@ -366,10 +374,10 @@ def _first_fact_hit(content, found_facts, fact_ids):
     return line_no, before, hit, after
 
 
-def available_log_types():
-    """Log types that actually occur among non-trashed logs, for the filter dropdown."""
+def available_log_types(user=None):
+    """Log types that actually occur among non-trashed logs `user` may see, for the filter dropdown."""
     return list(
-        _base_queryset()
+        _base_queryset(user)
         .values_list('log_type', flat=True)
         .distinct()
         .order_by('log_type')
@@ -386,6 +394,7 @@ def log_search_view(request):
 
     log_ids, truncated, error, matcher, tag_unanalyzed_count = search_matching_log_ids(
         query, use_regex, SEARCH_MATCH_LIMIT, case_sensitive, log_type, tag_ids, rule_set_key, fact_ids, rule_ids,
+        request.user,
     )
     rules_by_pk = ClassificationRule.objects.select_related('owner__fenris_profile').in_bulk(rule_ids)
     selected_rules = [rules_by_pk[pk] for pk in rule_ids if pk in rules_by_pk]
@@ -393,7 +402,7 @@ def log_search_view(request):
     page_obj = Paginator(log_ids, RESULTS_PER_PAGE).get_page(request.GET.get('page'))
     results = []
     if page_obj.object_list:
-        page_logs = _logs_in_id_order(list(page_obj.object_list), with_content=True)
+        page_logs = _logs_in_id_order(list(page_obj.object_list), with_content=True, user=request.user)
         page_pks = [log.pk for log in page_logs]
         tags_by_upload = found_tags_by_upload(page_pks, rule_set_key)
         # For the preview of a search by fact only; the cards list no facts.
@@ -431,7 +440,7 @@ def log_search_view(request):
         'use_regex': use_regex,
         'case_sensitive': case_sensitive,
         'log_type_filter': log_type,
-        'log_types': available_log_types(),
+        'log_types': available_log_types(request.user),
         'selected_tags': selected_tags_for_picker(tag_ids),
         'fact_choices': fact_choices,
         # The picker shows the first; more facts (from a link) ride along hidden.
@@ -471,16 +480,16 @@ def log_search_download_view(request):
     error = None
     if selected_upload_ids:
         logs = list(
-            _base_queryset()
+            _base_queryset(request.user)
             .filter(upload_id__in=selected_upload_ids[:ZIP_MATCH_LIMIT])
             .order_by('-created_at')
         )
     else:
         log_ids, _, error, _matcher, _unanalyzed = search_matching_log_ids(
             query, use_regex, ZIP_MATCH_LIMIT, case_sensitive, log_type,
-            tag_ids, resolve_user_rule_set_key(request.user), fact_ids, rule_ids,
+            tag_ids, resolve_user_rule_set_key(request.user), fact_ids, rule_ids, request.user,
         )
-        logs = _logs_in_id_order(log_ids, with_content=True) if log_ids else []
+        logs = _logs_in_id_order(log_ids, with_content=True, user=request.user) if log_ids else []
 
     if error or not logs:
         if error:

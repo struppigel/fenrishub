@@ -23,7 +23,7 @@ from ..models import (
     UploadedLog,
 )
 from ..permissions import user_can_delete_uploaded_log
-from ..rule_sets import resolve_user_rule_set_key
+from ..rule_sets import can_see_upload, is_rule_restricted, resolve_user_rule_set_key, visible_uploads
 from ..tagging import found_tags_by_upload, tags_for_listing
 from ..upload_utils import execute_merge
 from .upload_actions import run_merge_flow
@@ -44,11 +44,19 @@ def _case_queryset_for_user(user):
     return InfectionCase.objects.filter(owner=user, deleted_at__isnull=True)
 
 
+def _readable_cases_for_user(user):
+    """Cases `user` may open: any live case, but only their own for a
+    restricted helper (rule_sets.visible_uploads: their logs only)."""
+    return _case_queryset_for_user(user) if is_rule_restricted(user) else InfectionCase.objects.live()
+
+
 def _available_case_usernames_for_user(user):
     return distinct_names_of(get_action_scoped_uploads(user).live(), 'forum_username')
 
 
-def _build_case_timeline(case):
+def _build_case_timeline(case, user=None):
+    """The case's items, oldest first; logs `user` may not see
+    (rule_sets.visible_uploads) are left out. None leaves none out."""
     base_items = []
 
     # InfectionCaseLog pks whose log is still present (not soft-deleted). A note
@@ -57,7 +65,7 @@ def _build_case_timeline(case):
 
     for link in case.log_links.select_related('uploaded_log').defer('uploaded_log__content').all():
         uploaded_log = link.uploaded_log
-        if uploaded_log.deleted_at is not None:
+        if uploaded_log.deleted_at is not None or not can_see_upload(user, uploaded_log):
             continue
         present_log_link_pks.add(link.pk)
         base_items.append(
@@ -258,7 +266,7 @@ def _seed_case_items(case, user):
     (logs, fixlists) linked, counted before linking (existing links are kept)."""
     names = case.all_usernames()
     if case.is_training:
-        log_scope = UploadedLog.objects.live()
+        log_scope = visible_uploads(user, UploadedLog.objects.live())
     else:
         log_scope = get_action_scoped_uploads(user).live()
     scoped_logs = list(log_scope.filter(name_q('forum_username', names)).defer('content'))
@@ -294,13 +302,14 @@ def _link_case_responses(case, response_ids, added_by):
     return len(created)
 
 
-def _case_log_queryset(case):
-    """Logs currently linked to `case` and not soft-deleted. Used as the
-    scope queryset for merge actions launched from the case detail view."""
-    return UploadedLog.objects.filter(
+def _case_log_queryset(case, user=None):
+    """Logs currently linked to `case`, not soft-deleted and visible to
+    `user` (rule_sets.visible_uploads). Used as the scope queryset for merge
+    actions launched from the case detail view."""
+    return visible_uploads(user, UploadedLog.objects.filter(
         infection_case_links__case=case,
         deleted_at__isnull=True,
-    )
+    ))
 
 
 def _execute_case_merge(case, ordered_logs, forum_username, user):
@@ -325,7 +334,7 @@ def _selected_items_for_case_request(request, case):
     selected_fixlist_ids = [value.strip() for value in request.POST.getlist('selected_fixlist_ids') if value.strip()]
 
     if case.is_training:
-        scoped_uploads = UploadedLog.objects.filter(
+        scoped_uploads = visible_uploads(request.user).filter(
             deleted_at__isnull=True,
             upload_id__in=selected_upload_ids,
         ).defer('content')
@@ -378,7 +387,7 @@ def infection_cases_view(request):
         visible_logs = [
             link.uploaded_log
             for link in case.log_links.all()
-            if link.uploaded_log.deleted_at is None
+            if link.uploaded_log.deleted_at is None and can_see_upload(request.user, link.uploaded_log)
         ]
         visible_fixlists = [
             link.fixlist
@@ -417,7 +426,9 @@ def infection_cases_view(request):
 @require_http_methods(['GET', 'POST'])
 def create_infection_case_view(request):
     username_choices = _available_case_usernames_for_user(request.user)
-    all_username_choices = distinct_names_of(UploadedLog.objects.live(), 'forum_username')
+    all_username_choices = distinct_names_of(
+        visible_uploads(request.user, UploadedLog.objects.live()), 'forum_username',
+    )
 
     if request.method == 'POST':
         username = (request.POST.get('username') or '').strip()
@@ -485,9 +496,10 @@ def create_infection_case_view(request):
 @require_http_methods(['GET', 'POST'])
 def view_infection_case(request, case_id):
     # Any authenticated helper holding the link can read a case; only the owner
-    # can mutate. Soft-deleted cases stay hidden from non-owners.
+    # can mutate. Soft-deleted cases stay hidden from non-owners, and a
+    # restricted helper opens only their own cases.
     infection_case = get_object_or_404(
-        InfectionCase.objects.live(),
+        _readable_cases_for_user(request.user),
         case_id=case_id,
     )
     can_edit = infection_case.owner_id == request.user.id
@@ -587,7 +599,7 @@ def view_infection_case(request, case_id):
 
         if action in {'protect_logs', 'unprotect_logs'}:
             protect = action == 'protect_logs'
-            case_logs = list(_case_log_queryset(infection_case).defer('content'))
+            case_logs = list(_case_log_queryset(infection_case, request.user).defer('content'))
             if not case_logs:
                 messages.error(request, 'This case has no logs to change.')
                 return redirect('view_infection_case', case_id=infection_case.case_id)
@@ -665,7 +677,7 @@ def view_infection_case(request, case_id):
                 return redirect(case_url)
 
             return run_merge_flow(
-                request, selected_ids, _case_log_queryset(infection_case),
+                request, selected_ids, _case_log_queryset(infection_case, request.user),
                 confirming=action == 'confirm_merge_logs',
                 confirm_action='confirm_merge_logs',
                 submit_url=case_url,
@@ -692,10 +704,7 @@ def view_infection_case(request, case_id):
             return redirect('view_infection_case', case_id=infection_case.case_id)
 
     linked_logs = list(
-        UploadedLog.objects.filter(
-            infection_case_links__case=infection_case,
-            deleted_at__isnull=True,
-        )
+        _case_log_queryset(infection_case, request.user)
         .defer('content')
         .distinct()
         .order_by('-created_at')
@@ -710,7 +719,7 @@ def view_infection_case(request, case_id):
         .order_by('-created_at')
     )
 
-    timeline_items = _build_case_timeline(infection_case)
+    timeline_items = _build_case_timeline(infection_case, request.user)
     # The tags found in each linked log, under the viewer's rule set like the uploads list.
     case_logs = [item['uploaded_log'] for item in timeline_items if item['item_type'] == 'log']
     tags_by_upload = found_tags_by_upload([log.pk for log in case_logs], resolve_user_rule_set_key(request.user))
@@ -722,7 +731,7 @@ def view_infection_case(request, case_id):
     selectable_responses = Fixlist.objects.none()
     if can_edit:
         if infection_case.is_training:
-            available_uploads = UploadedLog.objects.live().defer('content')
+            available_uploads = visible_uploads(request.user, UploadedLog.objects.live()).defer('content')
         else:
             available_uploads = get_action_scoped_uploads(request.user).live().defer('content')
         available_fixlists = Fixlist.objects.filter(owner=request.user, deleted_at__isnull=True).defer('content')
@@ -774,15 +783,12 @@ def view_infection_case(request, case_id):
 def infection_case_download_logs_view(request, case_id):
     """Download every log linked to a case bundled into a single zip archive."""
     infection_case = get_object_or_404(
-        InfectionCase.objects.live(),
+        _readable_cases_for_user(request.user),
         case_id=case_id,
     )
 
     linked_logs = list(
-        UploadedLog.objects.filter(
-            infection_case_links__case=infection_case,
-            deleted_at__isnull=True,
-        )
+        _case_log_queryset(infection_case, request.user)
         .distinct()
         .order_by('created_at')
     )
@@ -907,10 +913,7 @@ def infection_case_delete_view(request, case_id):
     infection_case = get_object_or_404(_case_queryset_for_user(request.user), case_id=case_id)
 
     linked_log_ids = list(
-        UploadedLog.objects.filter(
-            infection_case_links__case=infection_case,
-            deleted_at__isnull=True,
-        )
+        _case_log_queryset(infection_case, request.user)
         .values_list('pk', flat=True)
         .distinct()
     )

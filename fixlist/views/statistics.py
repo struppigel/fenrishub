@@ -417,7 +417,7 @@ def statistics_view(request):
         else:
             from .statistics_performance import performance_stats
 
-            context['perf'] = performance_stats(start_dt, end_dt, axis, granularity, tz)
+            context['perf'] = performance_stats(start_dt, end_dt, axis, granularity, tz, request.user)
         # The logs tab's tag choices ride along, so switching back keeps them.
         raw_category = request.GET.get('tag_category')
         carry = [] if raw_category is None else [('tag_category', raw_category)]

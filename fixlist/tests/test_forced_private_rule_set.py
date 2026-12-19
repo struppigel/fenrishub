@@ -1,6 +1,8 @@
 """A helper a superuser forced into their private rule set (training mode)
 sees no other helper's rules and no verdicts of another rule set."""
+import io
 import json
+import zipfile
 
 from django.core.cache import cache
 from django.template.loader import render_to_string
@@ -8,21 +10,28 @@ from django.test import RequestFactory, TestCase
 from django.urls import reverse
 
 from ..analyzer import invalidate_rule_buckets_cache
+from ..case_correlations import SCOPE_USER, correlation_scope_key, related_upload_ids
 from ..models import (
     ApiToken,
     ClassificationRule,
     Fact,
     FactRule,
+    Fixlist,
+    InfectionCase,
+    InfectionCaseLog,
     RuleTag,
     SiteConfig,
+    UploadedLog,
     UploadedLogAnalysis,
     UserProfile,
 )
 from ..rule_sets import (
+    can_see_upload,
     counts_visible_to,
     is_restricted_key,
     is_rule_restricted,
     set_forced_private,
+    visible_uploads,
 )
 from ..tagging import found_tags_by_upload
 from .factories import make_rule, make_superuser, make_uploaded_log, make_user
@@ -217,3 +226,138 @@ class PlainPrivateInspectorTests(TestCase):
         )
         matches = response.json()['inspection']['matches']
         self.assertEqual([m['id'] for m in matches], [own.pk])
+
+
+
+class ForcedLogVisibilityTests(ForcedPrivateTestBase):
+    """A forced helper sees only the logs assigned to them: not other
+    helpers' logs and not unassigned ones."""
+
+    def setUp(self):
+        super().setUp()
+        self.own = make_uploaded_log('own-log', recipient_user=self.trainee, forum_username='victim',
+                                     content='SEARCHME own')
+        self.own_too = make_uploaded_log('own-log-two', recipient_user=self.trainee, forum_username='victim',
+                                         content='SEARCHME own two')
+        self.mentors = make_uploaded_log('mentor-log', recipient_user=self.mentor, forum_username='victim',
+                                         content='SEARCHME mentor')
+        self.unassigned = make_uploaded_log('general-log', forum_username='victim', content='SEARCHME general')
+        self.hidden = [self.mentors, self.unassigned]
+
+    def listed(self, **params):
+        response = self.client.get(reverse('uploaded_logs'), params)
+        self.assertEqual(response.status_code, 200)
+        return response, {log.upload_id for log in response.context['uploads']}
+
+    def test_helpers_see_only_own_logs(self):
+        self.assertEqual(set(visible_uploads(self.trainee)), {self.own, self.own_too})
+        self.assertTrue(can_see_upload(self.trainee, self.own))
+        self.assertFalse(can_see_upload(self.trainee, self.mentors))
+        self.assertFalse(can_see_upload(self.trainee, self.unassigned))
+        self.assertEqual(visible_uploads(self.mentor).count(), 4)
+
+    def test_uploads_list_shows_only_own_channel(self):
+        for channel in ('all', 'unassigned', 'mentor', 'mine', ''):
+            response, ids = self.listed(channel=channel)
+            self.assertEqual(ids, {'own-log', 'own-log-two'}, channel)
+            self.assertEqual(response.context['channel_users'], [])
+            self.assertNotContains(response, 'name="channel"')
+
+    def test_all_channels_profile_default_is_ignored(self):
+        self.profile.uploads_all_channels_default = True
+        self.profile.save()
+        _response, ids = self.listed()
+        self.assertEqual(ids, {'own-log', 'own-log-two'})
+
+    def test_trash_lists_only_own_logs(self):
+        UploadedLog.objects.filter(pk__in=[self.own.pk, self.mentors.pk, self.unassigned.pk]).move_to_trash()
+        response = self.client.get(reverse('uploads_trash'), {'channel': 'all'})
+        self.assertEqual({log.upload_id for log in response.context['uploads']}, {'own-log'})
+
+    def test_log_pages_of_hidden_logs_are_not_found(self):
+        for log in self.hidden:
+            for url in (
+                reverse('view_uploaded_log', args=[log.upload_id]),
+                reverse('uploaded_log_related', args=[log.upload_id]),
+                reverse('download_uploaded_log', args=[log.upload_id]),
+                reverse('uploaded_log_content_api', args=[log.upload_id]),
+                reverse('uploaded_log_cached_analysis_api', args=[log.upload_id]),
+                reverse('diff_uploaded_logs', args=[self.own.upload_id, log.upload_id]),
+            ):
+                self.assertEqual(self.client.get(url).status_code, 404, url)
+        self.assertEqual(self.client.get(reverse('view_uploaded_log', args=['own-log'])).status_code, 200)
+        self.assertEqual(self.client.get(reverse('download_uploaded_log', args=['own-log'])).status_code, 200)
+
+    def test_case_correlations_of_hidden_log_are_empty(self):
+        response = self.client.get(reverse('case_correlations_api'), {'upload_id': self.mentors.upload_id})
+        self.assertEqual(response.json()['correlations'], {})
+
+    def test_copy_and_assign_of_hidden_logs_do_nothing(self):
+        before = UploadedLog.objects.count()
+        response = self.client.post(reverse('uploaded_logs'), {'action': 'copy_to_me', 'upload_id': 'mentor-log'})
+        self.assertEqual(response.status_code, 404)
+        response = self.client.post(reverse('uploaded_logs'), {'action': 'assign_to_me', 'upload_id': 'general-log'})
+        self.assertEqual(response.status_code, 404)
+        self.assertEqual(UploadedLog.objects.count(), before)
+        self.unassigned.refresh_from_db()
+        self.assertIsNone(self.unassigned.recipient_user_id)
+
+    def test_bulk_delete_of_hidden_log_does_nothing(self):
+        self.client.post(reverse('uploaded_logs'), {
+            'action': 'delete_selected', 'selected_upload_ids': ['mentor-log'],
+        })
+        self.mentors.refresh_from_db()
+        self.assertIsNone(self.mentors.deleted_at)
+
+    def test_log_search_finds_only_own_logs(self):
+        response = self.client.get(reverse('log_search'), {'q': 'SEARCHME'})
+        self.assertEqual({row['log'].upload_id for row in response.context['results']}, {'own-log', 'own-log-two'})
+        response = self.client.get(reverse('log_search_download'), {'selected_upload_ids': ['mentor-log']})
+        self.assertEqual(response.status_code, 302)
+
+    def test_related_logs_are_only_own_logs(self):
+        ids, scope, _name = related_upload_ids(self.own, self.trainee)
+        self.assertEqual((ids, scope), ([self.own_too.pk], SCOPE_USER))
+        response = self.client.get(reverse('uploaded_log_related', args=['own-log']))
+        self.assertEqual([log.upload_id for log in response.context['logs']], ['own-log-two'])
+        # The forum-user scope's cache row is the forced helper's own.
+        self.assertEqual(correlation_scope_key(SCOPE_USER, self.trainee), f'user:{self.trainee.pk}')
+        self.assertEqual(correlation_scope_key(SCOPE_USER, self.mentor), 'user')
+
+    def test_own_case_shows_only_own_logs(self):
+        case = InfectionCase.objects.create(owner=self.trainee, username='victim', auto_assign_new_items=False)
+        InfectionCaseLog.objects.create(case=case, uploaded_log=self.own)
+        InfectionCaseLog.objects.create(case=case, uploaded_log=self.mentors)
+        response = self.client.get(reverse('view_infection_case', args=[case.case_id]))
+        shown = {item['uploaded_log'].upload_id for item in response.context['timeline_items']
+                 if item['item_type'] == 'log'}
+        self.assertEqual(shown, {'own-log'})
+        response = self.client.get(reverse('infection_case_download_logs', args=[case.case_id]))
+        names = zipfile.ZipFile(io.BytesIO(response.content)).namelist()
+        self.assertEqual(len(names), 1)
+        self.assertNotIn('mentor', ''.join(names))
+
+    def test_other_helpers_cases_are_not_found(self):
+        case = InfectionCase.objects.create(owner=self.mentor, username='victim', auto_assign_new_items=False)
+        self.assertEqual(self.client.get(reverse('view_infection_case', args=[case.case_id])).status_code, 404)
+        url = reverse('infection_case_download_logs', args=[case.case_id])
+        self.assertEqual(self.client.get(url).status_code, 404)
+
+    def test_fixlist_hides_a_hidden_source_log(self):
+        fixlist = Fixlist.objects.create(
+            owner=self.mentor, username='victim', content='x', source_uploaded_log=self.mentors,
+        )
+        response = self.client.get(reverse('view_fixlist', args=[fixlist.pk]))
+        self.assertEqual(response.status_code, 200)
+        self.assertIsNone(response.context['source_uploaded_log'])
+        self.assertNotContains(response, 'mentor-log')
+
+    def test_plain_private_helper_still_sees_every_log(self):
+        loner = make_user('loner')
+        UserProfile.objects.create(user=loner, rule_set_mode='private')
+        self.client.login(username='loner', password='password123')
+        _response, ids = self.listed(channel='all')
+        self.assertEqual(ids, {'own-log', 'own-log-two', 'mentor-log', 'general-log'})
+        self.assertEqual(self.client.get(reverse('view_uploaded_log', args=['mentor-log'])).status_code, 200)
+        response = self.client.get(reverse('log_search'), {'q': 'SEARCHME'})
+        self.assertEqual(len(response.context['results']), 4)

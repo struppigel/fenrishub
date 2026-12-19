@@ -30,8 +30,8 @@ from ..log_highlighting import (
     HighlightResult, Stat, apply_analysis_statuses, highlight_log, line_reasons, render_highlighted_html,
 )
 from ..case_correlations import (
-    SYSTEM_DIFFERENT, SYSTEM_SIGNAL_CHARS, SYSTEM_UNKNOWN, correlations_for_upload, related_upload_ids,
-    same_machine_logs, system_verdicts,
+    SCOPE_CASE, SCOPE_USER, SYSTEM_DIFFERENT, SYSTEM_SIGNAL_CHARS, SYSTEM_UNKNOWN, correlation_scope_key,
+    correlations_for_upload, related_upload_ids, same_machine_logs, system_verdicts,
 )
 from ..machine_signals import KIND_COMPUTER, KIND_PROFILE, extract_signals, system_reason
 from ..models import (
@@ -43,6 +43,7 @@ from ..permissions import (
 )
 from ..rule_sets import (
     counts_visible_to, is_rule_restricted, resolve_effective_rule_set_key, resolve_user_rule_set_key, rule_set_label,
+    visible_uploads,
 )
 from ..tagging import (
     attach_rule_tags, cached_line_hits, found_tags_by_upload, logs_with_tags, tags_for_listing,
@@ -327,6 +328,7 @@ def _build_uploads_listing_context(request, *, deleted: bool) -> dict:
     The `channel` filter selects which assignment scope is shown:
     `mine` (default, own channel), `all`, `unassigned` (general channel), or a
     specific helper username. Reserved values win over a same-named helper.
+    A restricted helper (rule_sets.visible_uploads) always gets `mine`.
 
     The `type` filter narrows to one log type; empty (the default) means all.
 
@@ -340,12 +342,15 @@ def _build_uploads_listing_context(request, *, deleted: bool) -> dict:
     search_query = request.GET.get('q', '').strip()
 
     deleted_filter = {'deleted_at__isnull': not deleted}
+    restricted = is_rule_restricted(request.user)
+    # Everything a channel can show: all logs, or a restricted helper's own.
+    scope = visible_uploads(request.user)
 
     # Types present anywhere in the current (active/trash) scope, not just the
     # selected channel, so switching channels keeps the chosen type available.
     # Unknown is always offered, even when no such log exists yet.
     present_log_types = set(
-        UploadedLog.objects.filter(**deleted_filter)
+        scope.filter(**deleted_filter)
         .values_list('log_type', flat=True)
         .distinct()
     )
@@ -358,7 +363,7 @@ def _build_uploads_listing_context(request, *, deleted: bool) -> dict:
 
     # Helpers with at least one log in the current (active/trash) scope, excluding
     # the current user since `mine` already covers them. Drives the dropdown options.
-    channel_users = list(
+    channel_users = [] if restricted else list(
         UploadedLog.objects.filter(recipient_user__isnull=False, **deleted_filter)
         .exclude(recipient_user=request.user)
         .values_list('recipient_user__username', flat=True)
@@ -367,9 +372,12 @@ def _build_uploads_listing_context(request, *, deleted: bool) -> dict:
     )
 
     # No channel chosen: the profile decides ('mine' unless "all channels by default").
-    default_channel = default_upload_channel(request.user)
+    default_channel = 'mine' if restricted else default_upload_channel(request.user)
     channel = request.GET.get('channel', '').strip() or default_channel
-    if channel.lower() == 'all':
+    if restricted:
+        channel = 'mine'
+        list_visible_uploads = scope
+    elif channel.lower() == 'all':
         channel = 'all'
         list_visible_uploads = UploadedLog.objects.all()
     elif channel.lower() == 'unassigned':
@@ -448,6 +456,8 @@ def _build_uploads_listing_context(request, *, deleted: bool) -> dict:
         'channel': channel,
         'default_channel': default_channel,
         'channel_users': channel_users,
+        # A restricted helper sees only their own channel: no channel choice.
+        'channel_locked': restricted,
         'log_type_filter': log_type_filter,
         'all_log_types': all_log_types,
         'search_query': search_query,
@@ -531,7 +541,7 @@ def _apply_rule_statuses(uploaded_log, highlight, viewer=None):
 @require_http_methods(["GET", "POST"])
 def view_uploaded_log(request, upload_id):
     """View a single uploaded log by memorable ID."""
-    uploaded_log = get_object_or_404(UploadedLog, upload_id=upload_id)
+    uploaded_log = get_object_or_404(visible_uploads(request.user), upload_id=upload_id)
 
     if request.method == 'POST':
         action = request.POST.get('action', '')
@@ -703,12 +713,13 @@ def _correlated_line_counts(uploaded_log, user, logs):
             uploaded_log_id__in=analyzed, case__owner_id=user.pk, case__deleted_at__isnull=True,
         ).values_list('uploaded_log_id', flat=True)
     )
+    case_key, user_key = correlation_scope_key(SCOPE_CASE, user), correlation_scope_key(SCOPE_USER, user)
     rows = {}
     for upload_pk, scope_key, payload in (
-        CorrelationCache.objects.filter(upload_id__in=analyzed, scope_key__in=[f'case:{user.pk}', 'user'])
+        CorrelationCache.objects.filter(upload_id__in=analyzed, scope_key__in=[case_key, user_key])
         .values_list('upload_id', 'scope_key', 'payload')
     ):
-        if (scope_key == 'user') != (upload_pk in in_own_case):
+        if (scope_key == user_key) != (upload_pk in in_own_case):
             rows[upload_pk] = payload
     title = "lines of that log with a correlation from this log"
     result = {}
@@ -749,7 +760,9 @@ def _rename_machine_logs(request, uploaded_log):
         messages.error(request, "A trashed log can't rename other logs.")
         return
     posted = set(collect_selected_ids(request.POST, 'upload_ids'))
-    matched_pks = [pk for pk, _labels in same_machine_logs(uploaded_log, limit=RENAME_MACHINE_LOGS_LIMIT)]
+    matched_pks = [
+        pk for pk, _labels in same_machine_logs(uploaded_log, limit=RENAME_MACHINE_LOGS_LIMIT, user=request.user)
+    ]
     candidates = list(
         UploadedLog.objects.live().filter(pk__in=matched_pks, upload_id__in=posted)
         .select_related('created_by', 'recipient_user')
@@ -775,14 +788,14 @@ def related_logs_fragment(request, upload_id):
     """The "related logs" tab of a log page as an HTML fragment: the logs
     correlations use (case_correlations.related_upload_ids), newest first,
     with chips, tags, a same-system badge and the correlated line count."""
-    uploaded_log = get_object_or_404(UploadedLog, upload_id=upload_id)
+    uploaded_log = get_object_or_404(visible_uploads(request.user), upload_id=upload_id)
     ids, scope, name = related_upload_ids(uploaded_log, request.user)
     related = UploadedLog.objects.filter(pk__in=ids).defer('content').order_by('-created_at', '-pk')
     total = related.count()
     logs = list(related[:RELATED_LOGS_LIMIT])
     # Logs outside the scope that look like the same machine (machine SID,
     # Disk ID, computer name + hardware), e.g. under another forum name.
-    machine_matches = same_machine_logs(uploaded_log, exclude_pks=ids)
+    machine_matches = same_machine_logs(uploaded_log, exclude_pks=ids, user=request.user)
     machine_logs = []
     if machine_matches:
         by_pk = UploadedLog.objects.filter(pk__in=[pk for pk, _labels in machine_matches]).defer('content').in_bulk()
@@ -837,9 +850,10 @@ def related_logs_fragment(request, upload_id):
 @login_required
 @require_http_methods(["GET"])
 def diff_uploaded_logs_view(request, id1, id2):
-    """Show a side-by-side diff of two uploaded logs. All users can diff any logs."""
-    log1 = get_object_or_404(UploadedLog.objects.all(), upload_id=id1, deleted_at__isnull=True)
-    log2 = get_object_or_404(UploadedLog.objects.all(), upload_id=id2, deleted_at__isnull=True)
+    """Show a side-by-side diff of two uploaded logs. All users can diff any
+    logs they may see (rule_sets.visible_uploads)."""
+    log1 = get_object_or_404(visible_uploads(request.user), upload_id=id1, deleted_at__isnull=True)
+    log2 = get_object_or_404(visible_uploads(request.user), upload_id=id2, deleted_at__isnull=True)
 
     lines1 = log1.content.splitlines()
     lines2 = log2.content.splitlines()
@@ -910,8 +924,10 @@ def uploads_trash_view(request):
 
         if action == 'restore':
             upload_id = request.POST.get('upload_id', '').strip()
-            # Any channel: restore_upload checks who may restore (moderators: spam too).
-            uploaded_log = get_object_or_404(UploadedLog, upload_id=upload_id, deleted_at__isnull=False)
+            # Any visible channel: restore_upload checks who may restore (moderators: spam too).
+            uploaded_log = get_object_or_404(
+                visible_uploads(request.user), upload_id=upload_id, deleted_at__isnull=False,
+            )
             _flash(request, *restore_upload(request.user, uploaded_log))
             return redirect_preserving_filters(request, 'uploads_trash')
 
@@ -968,7 +984,7 @@ def uploads_trash_view(request):
 @require_http_methods(["GET"])
 def download_uploaded_log(request, upload_id):
     """Download the raw content of an uploaded log as a text attachment."""
-    uploaded_log = get_object_or_404(UploadedLog, upload_id=upload_id)
+    uploaded_log = get_object_or_404(visible_uploads(request.user), upload_id=upload_id)
 
     safe_name = safe_log_filename(uploaded_log)
 
@@ -981,9 +997,10 @@ def download_uploaded_log(request, upload_id):
 @login_required
 @require_http_methods(["GET"])
 def uploaded_log_content_api(request, upload_id):
-    """Return upload content for analyzer prefill. All users can fetch any log."""
+    """Return upload content for analyzer prefill. All users can fetch any
+    log they may see (rule_sets.visible_uploads)."""
     uploaded_log = get_object_or_404(
-        UploadedLog.objects.all(),
+        visible_uploads(request.user),
         upload_id=upload_id,
         deleted_at__isnull=True,
     )

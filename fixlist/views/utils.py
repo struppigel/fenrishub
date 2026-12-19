@@ -163,11 +163,13 @@ def get_action_scoped_uploads(user):
     """
     Uploads shown in UI dropdowns and accessible for read/write actions.
     
-    Returns: own channel plus general channel.
+    Returns: own channel plus general channel; only the own channel for a
+    restricted helper (rule_sets.visible_uploads).
     """
-    return UploadedLog.objects.filter(
+    from ..rule_sets import visible_uploads
+    return visible_uploads(user, UploadedLog.objects.filter(
         Q(recipient_user=user) | Q(recipient_user__isnull=True)
-    )
+    ))
 
 
 def default_upload_channel(user):

@@ -110,6 +110,7 @@
 
 <form method="get" action="{% url submit_url_name %}" class="search-filter-form">
     {% include "partials/search_filter_inputs.html" with search_placeholder="search by user, upload id, assignee, filename, tag" all_users_label="all users" select_id="uploaderSelect" %}
+    {% if not channel_locked %}
     <select name="channel" onchange="this.form.submit()" class="search-filter-select" title="filter by channel">
         <option value="mine" {% if channel == 'mine' %}selected{% endif %}>my channel</option>
         <option value="all" {% if channel == 'all' %}selected{% endif %}>all channels</option>
@@ -118,6 +119,7 @@
         <option value="{{ u }}" {% if u == channel %}selected{% endif %}>{{ u }}</option>
         {% endfor %}
     </select>
+    {% endif %}
     <select name="type" onchange="this.form.submit()" class="search-filter-select" title="filter by log type">
         <option value="">all log types</option>
         {% for type_name in all_log_types %}

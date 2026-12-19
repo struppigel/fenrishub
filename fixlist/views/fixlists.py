@@ -21,7 +21,8 @@ from django.utils import timezone
 from .. import trash
 from ..fix_message import effective_fix_message
 from ..forum_names import distinct_names_of, name_q, spelled_as
-from ..models import Fixlist, AccessLog, UploadedLog
+from ..models import Fixlist, AccessLog
+from ..rule_sets import can_see_upload, visible_uploads
 from .guest import deny_guests
 from .utils import _purge_old_trash, collect_selected_ids, get_valid_client_ip, non_empty_params, redirect_preserving_filters, check_missing_ids
 
@@ -284,7 +285,7 @@ def create_fixlist_view(request):
                 return redirect('view_fixlist', pk=existing.pk)
 
         if source_upload_id:
-            source_uploaded_log = UploadedLog.objects.filter(
+            source_uploaded_log = visible_uploads(request.user).filter(
                 upload_id=source_upload_id,
                 deleted_at__isnull=True,
             ).only('id', 'forum_username').first()
@@ -315,7 +316,7 @@ def create_fixlist_view(request):
     prefill_upload_id = (request.session.pop('analyzer_last_upload_id', '') or '').strip()
 
     if not prefill_username and prefill_upload_id:
-        prefill_upload = UploadedLog.objects.filter(
+        prefill_upload = visible_uploads(request.user).filter(
             upload_id=prefill_upload_id,
             deleted_at__isnull=True,
         ).only('forum_username').first()
@@ -462,7 +463,11 @@ def view_fixlist(request, pk):
     share_url = _share_url(request, fixlist)
     # The helper's FRST fix speech, also edited in the profile.
     frst_fix_message_template = effective_fix_message(request.user)
-    frst_run_path = _extract_frst_run_path((fixlist.source_uploaded_log.content if fixlist.source_uploaded_log else '') or '')
+    # A source log the viewer may not see is neither linked nor read (rule_sets.visible_uploads).
+    source_uploaded_log = fixlist.source_uploaded_log
+    if source_uploaded_log is not None and not can_see_upload(request.user, source_uploaded_log):
+        source_uploaded_log = None
+    frst_run_path = _extract_frst_run_path((source_uploaded_log.content if source_uploaded_log else '') or '')
 
     context = {
         'fixlist': fixlist,
@@ -470,7 +475,7 @@ def view_fixlist(request, pk):
         'share_url': share_url,
         'guest_preview_url': f'{share_url}?preview=guest',
         'frst_fix_message_template': frst_fix_message_template,
-        'source_uploaded_log': fixlist.source_uploaded_log,
+        'source_uploaded_log': source_uploaded_log,
         'frst_run_path': frst_run_path,
         # Rendering the open tab server-side avoids a flash and makes the
         # ?tab=response deep link from the case timeline deterministic.

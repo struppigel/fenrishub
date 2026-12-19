@@ -22,6 +22,7 @@ from ..analyzer import ANALYSIS_PAYLOAD_FORMAT
 from ..correlation_keys import MATCH_HOST, MATCH_PATH, is_path_key, line_keys
 from ..log_types import LOG_TYPE_FRST_AND_ADDITION
 from ..machine_signals import SYSTEM_DIFFERENT
+from ..rule_sets import is_rule_restricted
 from ..models import (
     CorrelationCache, HashAlias, HashVerdict, UploadedLog, UploadedLogAnalysis, UploadedLogFileHash,
     UploadedLogMachineSignal, sync_stat_correlated_hashes,
@@ -123,6 +124,17 @@ def _own_defender_detections(uploaded_log):
     return bool(iter_addition_defender_detections(uploaded_log.content or ''))
 
 
+def correlation_scope_key(scope, user):
+    """The CorrelationCache key of a related_upload_ids scope for `user`: a
+    case scope is the viewer's own; the forum-user scope is shared, except
+    for a restricted helper, who sees only their own logs in it."""
+    if scope == SCOPE_CASE and user is not None:
+        return f'case:{user.pk}'
+    if scope == SCOPE_USER:
+        return f'user:{user.pk}' if is_rule_restricted(user) else 'user'
+    return 'self'
+
+
 def _lookup(uploaded_log, user):
     """(answer, None) when there is nothing to correlate, else (None, (upload
     ids, scope, name, scope_key, signature, cache row or None))."""
@@ -133,10 +145,7 @@ def _lookup(uploaded_log, user):
     # events of its Addition part, with or without related logs.
     if not upload_ids and not _own_defender_detections(uploaded_log):
         return _empty(scope, name), None
-    if scope == SCOPE_CASE and user is not None:
-        scope_key = f'case:{user.pk}'
-    else:
-        scope_key = 'user' if scope == SCOPE_USER else 'self'
+    scope_key = correlation_scope_key(scope, user)
     signature = _signature(uploaded_log, upload_ids, scope, name)
     cached = CorrelationCache.objects.filter(upload=uploaded_log, scope_key=scope_key).first()
     if cached is not None and not isinstance(cached.payload, dict):

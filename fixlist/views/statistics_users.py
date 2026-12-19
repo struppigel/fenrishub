@@ -13,7 +13,9 @@ from statistics import median
 from django.db.models import Count, Max, Min, Q, Sum
 from django.utils import timezone
 
+from ..forum_names import name_key
 from ..models import FixlistStat, UploadedLogStat
+from ..rule_sets import is_rule_restricted, visible_uploads
 from .statistics import (
     TOP_N, TRUNC_BY_GRANULARITY, _analyzed, _as_local_date, _bucket_label, _bucket_recipient, _bucket_start,
     _helper_series, _percent, _stat_querysets, _tag_context, _tag_params, _tag_stats,
@@ -195,6 +197,11 @@ def users_stats_context(request, log_range, axis, granularity, tz):
         'with_fixlog_pct': _percent(with_fixlog, user_count),
     }
 
+    # A restricted helper sees only the forum users of their own logs (rule_sets.visible_uploads).
+    ranked = sorted(per_user.items(), key=lambda item: (-item[1]['logs'], item[0]))
+    if is_rule_restricted(request.user):
+        own_names = {name_key(name) for name in visible_uploads(request.user).values_list('forum_username', flat=True)}
+        ranked = [item for item in ranked if name_key(item[0]) in own_names]
     top_users = [
         {
             'username': user,
@@ -203,7 +210,7 @@ def users_stats_context(request, log_range, axis, granularity, tz):
             'first': timezone.localtime(row['first'], tz).date().isoformat(),
             'last': timezone.localtime(row['last'], tz).date().isoformat(),
         }
-        for user, row in sorted(per_user.items(), key=lambda item: (-item[1]['logs'], item[0]))[:TOP_N]
+        for user, row in ranked[:TOP_N]
     ]
 
     users_per_helper, users_per_helper_series = _users_per_helper(start_dt, end_dt, axis, granularity, tz)

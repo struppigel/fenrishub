@@ -33,9 +33,11 @@ from ..log_types import LOG_TYPE_NAME_RE
 from ..models import ClassificationRule, Fixlist, UploadedLog, known_log_type_names
 from ..rule_sets import (
     SHARED_RULE_SET_KEY,
+    can_see_upload,
     is_rule_restricted,
     resolve_effective_rule_set_key,
     resolve_user_rule_set_key,
+    visible_uploads,
 )
 from ..fact_service import attach_fact_info
 from ..tagging import attach_rule_tags, attach_tags_to_matches
@@ -86,6 +88,9 @@ def log_analyzer_view(request):
 
     uploads = get_action_scoped_uploads(request.user).live().defer('content')[:200]
     requested_upload_id = (request.GET.get('upload_id') or '').strip()
+    # A log the viewer may not see is not opened (rule_sets.visible_uploads).
+    if requested_upload_id and not visible_uploads(request.user).filter(upload_id=requested_upload_id).exists():
+        requested_upload_id = ''
     initial_upload_id = requested_upload_id if requested_upload_id else ''
     # Inside the page's <script>: other helpers' shared snippets and speeches must not close it (</script>).
     snippets_json = script_json(analyzer_snippets_for(request.user))
@@ -124,7 +129,8 @@ def log_analyzer_view(request):
             initial_selected_lines = editing_fixlist.content
             initial_response_text = editing_fixlist.response
             fixlist_share_url = request.build_absolute_uri(f'/share/{editing_fixlist.share_token}/')
-            if not initial_upload_id and editing_fixlist.source_uploaded_log:
+            source = editing_fixlist.source_uploaded_log
+            if not initial_upload_id and source and can_see_upload(request.user, source):
                 initial_upload_id = editing_fixlist.source_uploaded_log.upload_id
 
     return render(
@@ -198,8 +204,9 @@ def analyze_log_api(request):
         # filter — otherwise viewers who aren't the assigned recipient never
         # get a cache row of their own and re-pay the full analysis cost on
         # every visit. Read access to the cached payload is already permitted
-        # for any authenticated user by uploaded_log_cached_analysis_api.
-        uploaded_log = UploadedLog.objects.filter(
+        # for any authenticated user by uploaded_log_cached_analysis_api
+        # (only for logs they may see: rule_sets.visible_uploads).
+        uploaded_log = visible_uploads(request.user).filter(
             upload_id=upload_id, deleted_at__isnull=True,
         ).first()
     # The text may have been edited in the analyzer. Only the upload's own text
@@ -242,7 +249,7 @@ def uploaded_log_cached_analysis_api(request, upload_id):
     the cache was written, so callers never display verdicts for different text.
     """
     uploaded_log = get_object_or_404(
-        UploadedLog.objects.all(),
+        visible_uploads(request.user),
         upload_id=upload_id,
         deleted_at__isnull=True,
     )

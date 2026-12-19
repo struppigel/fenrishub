@@ -114,6 +114,23 @@ def is_rule_restricted(user) -> bool:
     return bool(profile.force_private_rule_set)
 
 
+def visible_uploads(user, queryset=None):
+    """`queryset` (every upload by default) narrowed to the logs `user` may
+    see: a restricted helper (is_rule_restricted) only the logs assigned to
+    them, everyone else all of them. A None user (background work) sees all."""
+    if queryset is None:
+        from .models import UploadedLog
+        queryset = UploadedLog.objects.all()
+    if is_rule_restricted(user):
+        return queryset.filter(recipient_user=user)
+    return queryset
+
+
+def can_see_upload(user, uploaded_log) -> bool:
+    """Whether `user` may see `uploaded_log` (as visible_uploads)."""
+    return not is_rule_restricted(user) or uploaded_log.recipient_user_id == user.id
+
+
 def counts_visible_to(uploaded_log, user) -> bool:
     """Whether `user` may see `uploaded_log`'s count_* stats: they hold the
     recipient's verdicts, so a restricted helper sees them only on their own
