@@ -14,10 +14,11 @@ from django.db.models import Count, Max, Min, Q, Sum
 from django.utils import timezone
 
 from ..forum_names import name_key
+from ..log_types import ANALYZED_LOG_TYPES, LOG_TYPE_SPOR
 from ..models import FixlistStat, UploadedLogStat
 from ..rule_sets import is_rule_restricted, visible_uploads
 from .statistics import (
-    TOP_N, TRUNC_BY_GRANULARITY, _analyzed, _as_local_date, _bucket_label, _bucket_recipient, _bucket_start,
+    TOP_N, TRUNC_BY_GRANULARITY, _as_local_date, _bucket_label, _bucket_recipient, _bucket_start,
     _helper_series, _percent, _stat_querysets, _tag_context, _tag_params, _tag_stats,
 )
 
@@ -25,6 +26,8 @@ from .statistics import (
 LOGS_PER_USER_GROUPS = (('1', 1, 1), ('2', 2, 2), ('3-5', 3, 5), ('6-10', 6, 10), ('11+', 11, None))
 # A helper's case with a user stays open between two of the user's logs at most this many days apart.
 CASE_GAP_DAYS = 14
+# Logs whose tags count for their user; the logs tab counts the FRST types alone.
+TAG_LOG_TYPES = (*ANALYZED_LOG_TYPES, LOG_TYPE_SPOR)
 
 
 def _users_by_bucket(users_qs, granularity, tz):
@@ -216,7 +219,8 @@ def users_stats_context(request, log_range, axis, granularity, tz):
     users_per_helper, users_per_helper_series = _users_per_helper(start_dt, end_dt, axis, granularity, tz)
 
     tag_categories, selected_tag_category, picked_tag_ids = _tag_params(request)
-    tag_stats = _tag_stats(_analyzed(users_qs), axis, granularity, tz, selected_tag_category, picked_tag_ids,
+    tagged_qs = users_qs.filter(log_type__in=TAG_LOG_TYPES, total_line_count__gt=0)
+    tag_stats = _tag_stats(tagged_qs, axis, granularity, tz, selected_tag_category, picked_tag_ids,
                            unit_field='forum_username')
 
     return {

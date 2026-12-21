@@ -15,7 +15,7 @@
         {% include "partials/tag_filter_picker.html" with tag_filter_title="draw these tags instead of the most found ones" tag_filter_placeholder="chart tags..." %}
     </form>
     <div class="stats-tag-note">
-        {% if tag_unit == 'users' %}counts forum users with an analyzed log that contains the tag (each user once per {{ granularity }} and once in the table){% else %}counts analyzed logs whose shared analysis contains the tag{% endif %}, or whose lines correlate with a hash of a related log carrying it on centralbox (once the correlations were computed); {% if selected_tags %}showing the picked tags{% else %}showing the {{ tag_chart_top_n }} most found{% if selected_tag_category %} in the category{% endif %}{% endif %}.
+        {% if tag_unit == 'users' %}counts forum users with an analyzed FRST or Spor log that contains the tag (each user once per {{ granularity }} and once in the table){% else %}counts analyzed FRST logs whose shared analysis contains the tag{% endif %}, or whose lines correlate with a hash of a related log carrying it on centralbox (once the correlations were computed); {% if selected_tags %}showing the picked tags{% else %}showing the {{ tag_chart_top_n }} most found{% if selected_tag_category %} in the category{% endif %}{% endif %}.
         {% if tag_unrecorded_count %}{{ tag_unrecorded_count }} analyzed log{{ tag_unrecorded_count|pluralize }} in range {{ tag_unrecorded_count|pluralize:"has,have" }} no tag data (deleted before tag stats existed, or not rescanned since) and {{ tag_unrecorded_count|pluralize:"is,are" }} not counted.{% endif %}
     </div>
     {% if tag_stats or selected_tags %}

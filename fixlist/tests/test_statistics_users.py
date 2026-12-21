@@ -129,6 +129,19 @@ class UsersTabTests(TestCase):
         self.assertEqual((miner[-1], miner[-3]), (1, 1))
         self.assertContains(response, 'users with tag, per day')
 
+    def test_tags_count_spor_logs_on_the_users_tab_only(self):
+        self._stat('bob', rule_ids=[self.miner_rule.pk])
+        self._stat('bob', rule_ids=[self.miner_rule.pk], log_type='Spor')
+        self._stat('carol', rule_ids=[self.miner_rule.pk], log_type='Spor')
+        self._stat('dave', rule_ids=[self.miner_rule.pk], log_type='ESET')
+
+        response = self._get()
+
+        [row] = response.context['tag_stats']
+        self.assertEqual((row['name'], row['count']), ('miner', 2))
+        self.assertEqual(response.context['tag_counted_count'], 2)
+        self.assertEqual(self._get(tab='logs').context['tag_stats'][0]['count'], 1)
+
     def test_logs_tab_tags_still_count_logs(self):
         self._stat('bob', rule_ids=[self.miner_rule.pk])
         self._stat('bob', rule_ids=[self.miner_rule.pk])
