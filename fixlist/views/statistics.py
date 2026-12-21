@@ -15,6 +15,7 @@ from ..models import FixlistStat, RuleTag, TagCategory, UploadedLogStat
 from ..tagging import (
     centralbox_tags_by_sha, parse_tag_ids, selected_tags_for_picker, tag_ids_by_key, tag_implications, with_implied,
 )
+from .utils import parse_date_param
 
 
 UNASSIGNED_LABEL = 'Unassigned'
@@ -27,15 +28,6 @@ TAG_CHART_TOP_N = 10
 DAILY_MAX_DAYS = 90
 WEEKLY_MAX_DAYS = 731
 TRUNC_BY_GRANULARITY = {'day': TruncDate, 'week': TruncWeek, 'month': TruncMonth}
-
-
-def _parse_date(raw):
-    if not raw:
-        return None
-    try:
-        return datetime.strptime(raw.strip(), '%Y-%m-%d').date()
-    except (ValueError, AttributeError):
-        return None
 
 
 def _oldest_data_date():
@@ -62,8 +54,8 @@ def _resolve_range(request, oldest_tab_date=None):
     today = timezone.localdate()
     default_start = today - timedelta(days=DEFAULT_RANGE_DAYS - 1)
 
-    start_date = _parse_date(request.GET.get('start')) or default_start
-    end_date = _parse_date(request.GET.get('end')) or today
+    start_date = parse_date_param(request.GET.get('start')) or default_start
+    end_date = parse_date_param(request.GET.get('end')) or today
     start_date = min(start_date, today)
     end_date = min(end_date, today)
     if start_date > end_date:

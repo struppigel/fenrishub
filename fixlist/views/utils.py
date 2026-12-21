@@ -20,7 +20,7 @@ from django.db import transaction
 from django.db.models import Max, Q
 from django.urls import reverse
 from urllib.parse import parse_qsl, urlencode
-from datetime import timedelta
+from datetime import datetime, timedelta
 from django.utils import timezone
 from django.utils.safestring import mark_safe
 
@@ -222,6 +222,16 @@ def check_missing_ids(request, requested_ids, found_ids, *, item_label, target, 
     location = ' in trash' if in_trash else ''
     messages.error(request, f'Unable to find {item_label}(s){location}: {", ".join(missing)}.')
     return redirect_preserving_filters(request, target)
+
+
+def parse_date_param(raw):
+    """The date of a "YYYY-MM-DD" query value (a date input), or None."""
+    if not raw:
+        return None
+    try:
+        return datetime.strptime(raw.strip(), '%Y-%m-%d').date()
+    except (ValueError, AttributeError):
+        return None
 
 
 def non_empty_params(**params) -> dict:

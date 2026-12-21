@@ -16,7 +16,8 @@
 // does not render the picker never clears a rule's tags by omission. Filter
 // forms, which only read the tag ids, turn the marker off with
 // `presenceMarker: false`, and list bare tag names with
-// `showDescriptions: false`. `excludeIds` are never offered (the tag editor's
+// `showDescriptions: false`; `clearButton: true` adds "clear tags" after two
+// or more chips. `excludeIds` are never offered (the tag editor's
 // "implied tags" picker leaves out the tag being edited).
 
 (function () {
@@ -71,6 +72,7 @@
         const inputName = options.inputName || '';
         const presenceMarker = options.presenceMarker !== false;
         const showDescriptions = options.showDescriptions !== false;
+        const clearButton = options.clearButton === true;
         const descriptionInput = options.descriptionInput || null;
         const onChange = typeof options.onChange === 'function' ? options.onChange : () => {};
         const excludedIds = new Set(options.excludeIds || []);
@@ -154,6 +156,18 @@
                 chip.appendChild(remove);
                 chips.appendChild(chip);
             });
+            // One tag has its own "x".
+            if (clearButton && selected.length > 1) {
+                const clear = el('button', 'tag-picker-clear', 'clear tags');
+                clear.type = 'button';
+                clear.title = 'remove all selected tags';
+                clear.addEventListener('click', () => {
+                    selected = [];
+                    render();
+                    onChange([]);
+                });
+                chips.appendChild(clear);
+            }
             chips.hidden = selected.length === 0;
         }
 

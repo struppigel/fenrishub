@@ -418,6 +418,14 @@
 
     <p>Each rule in the rules list (and on its edit page) says how many logs it <strong>decides</strong>: logs not in the trash where it set the verdict of a line, raised a warning or matched the whole log. A rule is counted in its own rule set: the shared one if its owner is in shared mode, else its owner's private one. Only logs whose analysis is current count, and the number is a snapshot of when each log was last analyzed: after editing a rule, rescan to update it. A rule that decides no logs but was saved after most logs were last analyzed says <strong>not counted yet</strong> instead, until a rescan counts it. The link opens log search with that rule as a filter and previews the first line it decided. The <strong>unused</strong> filter shows the rules that decide no log and the <strong>most used</strong> sort puts the rules deciding the most logs first; both leave out fact rules, which set no verdict. Deleting a rule asks for confirmation with the number of logs it decides.</p>
 
+    <h3 id="find-rules">Finding rules</h3>
+
+    <p>The search in the rules list has four modes. <strong>text search</strong> looks for the text in the pattern and the description of the rules. <strong>match by regex</strong> looks in the same places for a regex. Upper and lower case are the same, and lookahead, lookbehind and backreferences are not supported. <strong>match by line</strong> takes a log line and lists the rules that match it. <strong>rule id</strong> finds one rule by its number.</p>
+
+    <h3 id="delete-rules">Deleting several rules</h3>
+
+    <p>Tick the rules you want to remove in the rules list and press <strong>delete selected</strong>. The selection is kept when you change the page, the filters or the search. <strong>select all matching</strong> adds every rule that fits the current filters and search on all pages, e.g. all your <strong>unused</strong> rules; you can untick single ones afterwards. You can only delete your own rules, superusers can delete all rules. To find the rules created in a certain time, set the two dates next to the <strong>search</strong> button. Fact rules can be selected too - their fact stays. Deleted rules are gone for good, there is no trash for them.</p>
+
     <h3 id="rule-components">Rule components</h3>
 
     <p>Let's take a look at the <strong>add rule</strong> dialog first. A rule consists of the following components:</p>

@@ -21,6 +21,7 @@ Context:
         inputName: 'tags',
         presenceMarker: false,
         showDescriptions: false,
+        clearButton: true,
         initialTags: JSON.parse(document.getElementById('tagFilterInitial').textContent || '[]'),
         urls: { list: "{% url 'rule_tags_api' %}" },
         placeholder: '{{ tag_filter_placeholder|default:"filter by tag..."|escapejs }}',

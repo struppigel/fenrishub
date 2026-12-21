@@ -1,6 +1,6 @@
 // Persists checkbox selections in sessionStorage so they survive pagination
-// and filter changes across the same listing. Used by the dashboard and
-// uploaded_logs pages; each listing creates its own manager instance.
+// and filter changes across the same listing. Used by the dashboard,
+// uploaded_logs and rules pages; each listing creates its own manager instance.
 (function () {
     function createSelectionManager(config) {
         const storageKey = config.storageKey;
@@ -10,7 +10,6 @@
         const indicatorId = config.indicatorId || 'selectionIndicator';
         const countId = config.countId || 'selectionCount';
         const checkboxSelector = 'input.' + checkboxClass + '[name="' + inputName + '"]';
-        const hiddenSelector = 'input[type="hidden"][name="' + inputName + '"]';
 
         function getStored() {
             try {
@@ -42,31 +41,25 @@
             indicator.hidden = count === 0;
         }
 
+        /* Show the stored selection: the page's checkboxes and the count. */
         function syncToForm() {
-            const form = document.getElementById(formId);
-            if (!form) return;
-
-            form.querySelectorAll(hiddenSelector).forEach(el => el.remove());
-
             const stored = getStored();
-            const visibleIds = new Set();
-
             document.querySelectorAll(checkboxSelector).forEach(cb => {
-                visibleIds.add(cb.value);
                 cb.checked = stored.has(cb.value);
             });
-
-            stored.forEach(id => {
-                if (!visibleIds.has(id)) {
-                    const hidden = document.createElement('input');
-                    hidden.type = 'hidden';
-                    hidden.name = inputName;
-                    hidden.value = id;
-                    form.appendChild(hidden);
-                }
-            });
-
             updateIndicator(stored.size);
+        }
+
+        /* The form is being sent: add the selected ids that have no checkbox
+         * on this page, then forget the selection. Not kept as hidden inputs:
+         * thousands of them make every click take seconds. */
+        function addSelectionTo(formData) {
+            const visibleIds = new Set();
+            document.querySelectorAll(checkboxSelector).forEach(cb => visibleIds.add(cb.value));
+            getStored().forEach(id => {
+                if (!visibleIds.has(id)) formData.append(inputName, id);
+            });
+            clearStored();
         }
 
         function bindCheckboxes() {
@@ -108,7 +101,7 @@
 
             const form = document.getElementById(formId);
             if (form) {
-                form.addEventListener('submit', () => clearStored());
+                form.addEventListener('formdata', event => addSelectionTo(event.formData));
             }
 
             const clearLink = document.getElementById('clearSelectionLink');
@@ -119,6 +112,14 @@
                     syncToForm();
                 });
             }
+        }
+
+        /* Select `ids` too, whether or not their checkboxes are on this page. */
+        function addAll(ids) {
+            const stored = getStored();
+            ids.forEach(id => stored.add(id));
+            setStored(stored);
+            syncToForm();
         }
 
         /* For a bulk-action button: refuse with `emptyMessage` while nothing is
@@ -133,6 +134,7 @@
         }
 
         return {
+            addAll,
             confirmAction,
             getStored,
             setStored,

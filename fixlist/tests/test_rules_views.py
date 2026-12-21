@@ -1,4 +1,5 @@
 from contextlib import contextmanager
+from datetime import datetime, timezone
 
 from django.contrib.auth.models import User
 from django.db import transaction
@@ -382,6 +383,94 @@ class RulesViewTests(TestCase):
                     self.assertContains(response, text)
                 for text in hidden:
                     self.assertNotContains(response, text)
+
+    def _dated_rules(self):
+        """Rules created at the edges of 2025-03-05 to 2025-03-07, and a fact rule."""
+        from ..models import Fact, FactRule
+
+        for text, moment in (
+            ("BEFORE", (2025, 3, 4, 23, 59)), ("FIRST", (2025, 3, 5, 0, 0)),
+            ("LAST", (2025, 3, 7, 23, 59)), ("AFTER", (2025, 3, 8, 0, 0)),
+        ):
+            rule = ClassificationRule.objects.create(
+                owner=self.user, status="B", match_type="exact", source_text=text,
+            )
+            ClassificationRule.objects.filter(pk=rule.pk).update(created_at=datetime(*moment, tzinfo=timezone.utc))
+        fact_rule = FactRule.objects.create(
+            owner=self.user, fact=Fact.objects.create(name="Dated"), match_type="substring", source_text="FACT",
+        )
+        FactRule.objects.filter(pk=fact_rule.pk).update(created_at=datetime(2025, 3, 6, tzinfo=timezone.utc))
+
+    def test_filter_by_creation_date(self):
+        self._dated_rules()
+        cases = [
+            ("2025-03-05", "2025-03-07", {"FIRST", "LAST", "FACT"}),
+            # The wrong way round means the same range.
+            ("2025-03-07", "2025-03-05", {"FIRST", "LAST", "FACT"}),
+            ("2025-03-06", "", {"LAST", "AFTER", "FACT"}),
+            ("", "2025-03-05", {"BEFORE", "FIRST"}),
+            ("nonsense", "2025-13-99", {"BEFORE", "FIRST", "LAST", "AFTER", "FACT"}),
+        ]
+        for start, end, expected in cases:
+            with self.subTest(start=start, end=end):
+                response = self.client.get(reverse("rules"), {"created_from": start, "created_to": end})
+                self.assertEqual({rule.source_text for rule in response.context["page_obj"]}, expected)
+
+    def test_creation_date_is_shown_and_the_range_kept(self):
+        self._dated_rules()
+        response = self.client.get(
+            reverse("rules"), {"created_from": "2025-03-05", "created_to": "2025-03-07", "priority": "19"},
+        )
+        self.assertContains(response, 'title="created 2025-03-07 23:59">2025-03-07</span>')
+        self.assertContains(response, 'name="created_from" value="2025-03-05"')
+        # Switching the owner keeps the dates; "clear" drops them, not the priority.
+        self.assertContains(
+            response, "?filter=all&amp;priority=19&amp;created_from=2025-03-05&amp;created_to=2025-03-07",
+        )
+        self.assertContains(response, '<a href="?filter=own&amp;priority=19"><button type="button" title="clear the search text and the dates">clear</button></a>')
+
+    def test_filter_by_one_helper(self):
+        carol = User.objects.create_user(username="carol+x", password="password123")
+        User.objects.create_user(username="norules", password="password123")
+        for owner, text in ((self.user, "ALICE-ONE"), (self.other, "BOB-ONE"), (carol, "CAROL-ONE")):
+            ClassificationRule.objects.create(owner=owner, status="B", match_type="exact", source_text=text)
+        response = self.client.get(reverse("rules"), {"filter": "carol+x", "status": "B"})
+        self.assertEqual([rule.source_text for rule in response.context["page_obj"]], ["CAROL-ONE"])
+        self.assertEqual(
+            [value for value, _ in response.context["owner_choices"]], ["own", "all", "others", "bob", "carol+x"],
+        )
+        # The name is encoded, and the other filters are kept.
+        self.assertContains(response, '<option value="?filter=carol%2Bx&status=B" selected>carol+x</option>')
+
+    def test_unknown_owner_filter_falls_back_to_own_rules(self):
+        for value in ("nobody", "alice", ""):
+            with self.subTest(value):
+                response = self.client.get(reverse("rules"), {"filter": value})
+                self.assertEqual(response.context["filter_mode"], "own")
+
+    def test_a_helper_whose_last_rule_is_gone_stays_selected(self):
+        response = self.client.get(reverse("rules"), {"filter": "bob"})
+        self.assertEqual(response.context["filter_mode"], "bob")
+        self.assertContains(response, '<option value="?filter=bob" selected>bob</option>')
+        self.assertContains(response, "no rules found")
+
+    def test_clear_all_is_offered_once_anything_is_set(self):
+        link = f'<a href="{reverse("rules")}" class="search-filter-clear"'
+        tag = RuleTag.objects.create(name="ClearAll")
+        for params in ({}, {"filter": "own", "sort": "recent", "page": "2", "status": "", "priority": "abc"}):
+            with self.subTest(params):
+                self.assertNotContains(self.client.get(reverse("rules"), params), link)
+        for params in (
+            {"filter": "all"}, {"status": "B"}, {"match": "exact"}, {"priority": "19"}, {"sort": "usage"},
+            {"usage": "unused"}, {"tags": tag.pk}, {"q": "x"}, {"created_from": "2025-01-01"},
+            {"created_to": "2025-01-01"},
+        ):
+            with self.subTest(params):
+                self.assertContains(self.client.get(reverse("rules"), params), link)
+
+    def test_search_form_keeps_the_usage_filter(self):
+        response = self.client.get(reverse("rules"), {"usage": "unused"})
+        self.assertContains(response, '<input type="hidden" name="usage" value="unused">')
 
     def test_filter_by_status(self):
         ClassificationRule.objects.create(
@@ -787,6 +876,55 @@ class RulesViewTests(TestCase):
         self.assertNotContains(response, "OTHER-STATUS")
         self.assertContains(response, "page 1 of 2")
 
+    # -- Match by regex --
+
+    def _regex_search(self, query, **params):
+        return self.client.get(reverse("rules"), {"q": query, "search_mode": "regex", **params})
+
+    def test_match_by_regex(self):
+        from ..models import Fact, FactRule
+
+        for text, description, unit in (
+            ("C:\\Temp\\evil12.exe", "", "line"), ("plain", "Family: Emotet", "line"),
+            ("first line\nsecond item", "", "block"), ("unrelated", "", "line"),
+        ):
+            ClassificationRule.objects.create(
+                owner=self.user, status="B", match_type="substring", source_text=text, description=description,
+                match_unit=unit,
+            )
+        ClassificationRule.objects.create(
+            owner=self.other, status="B", match_type="substring", source_text="evil34.exe",
+        )
+        FactRule.objects.create(
+            owner=self.user, fact=Fact.objects.create(name="Vendor 99"), match_type="substring", source_text="fact",
+        )
+        cases = [
+            (r"evil\d+\.exe$", {"C:\\Temp\\evil12.exe"}),
+            (r"^family:\s+emo", {"plain"}),
+            # ^ and $ at each line of a block rule.
+            (r"^second item$", {"first line\nsecond item"}),
+            (r"vendor \d\d", {"fact"}),
+            (r"evil\.exe", set()),
+        ]
+        for query, expected in cases:
+            with self.subTest(query):
+                response = self._regex_search(query)
+                self.assertEqual({rule.source_text for rule in response.context["page_obj"]}, expected)
+        self.assertEqual(
+            [rule.source_text for rule in self._regex_search("evil", filter="others").context["page_obj"]],
+            ["evil34.exe"],
+        )
+
+    def test_match_by_regex_reports_unusable_patterns(self):
+        ClassificationRule.objects.create(owner=self.user, status="B", match_type="exact", source_text="a(b")
+        for query, message in (("a(b", "Invalid regex:"), ("a(?=b)", "constructs the search does not support")):
+            with self.subTest(query):
+                response = self._regex_search(query)
+                self.assertContains(response, message)
+                self.assertEqual(list(response.context["page_obj"]), [])
+                # "select all matching" must not fall back to every rule.
+                self.assertEqual(self._regex_search(query, select="all").json(), {"ids": []})
+
     # -- Match by line --
 
     def test_match_by_line(self):
@@ -836,7 +974,9 @@ class RulesViewTests(TestCase):
         # Only alice's rule should have action buttons
         content = response.content.decode()
         self.assertEqual(content.count("SHARED-LINE"), content.count("SHARED-LINE"))
-        self.assertNotContains(response, "bob")
+        # Bob's rule is not listed (the owner select names him as a choice).
+        self.assertEqual([rule.owner for rule in response.context["page_obj"].object_list], [self.user])
+        self.assertNotContains(response, '<span class="rule-owner">bob</span>')
 
     def test_text_search_mode_default(self):
         """Default search_mode=text still does text search, not line matching."""

@@ -12,15 +12,16 @@ from urllib.parse import urlencode
 from django.shortcuts import render, redirect, get_object_or_404
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
+from django.contrib.auth.models import User
 from django.views.decorators.http import require_http_methods
 from django.http import JsonResponse
 from django.urls import reverse
 from django.core.paginator import Paginator
 from django.db import transaction
-from django.db.models import Q, Case, When
+from django.db.models import Q, Case, Exists, OuterRef, When
 from django.db.models.functions import Lower
 
-from .. import frst_extractors, script_matcher, spor_extractors
+from .. import frst_extractors, regex_engine, script_matcher, spor_extractors
 from ..log_layout import normalize_block_text
 from ..analyzer import (
     parse_rule_line, inspect_line_matches, VALID_STATUSES,
@@ -66,7 +67,9 @@ from ..rule_sorts import DEFAULT_RULE_SORT, RULE_SORTS, sort_rules
 from ..rule_usage import attach_log_counts, mark_not_counted_yet, without_hits
 from ..validators import PayloadValidator
 from .guest import deny_guests, is_moderator
-from .utils import get_action_scoped_uploads, redirect_with_return_q, sanitize_return_q
+from .utils import (
+    collect_selected_ids, get_action_scoped_uploads, parse_date_param, redirect_with_return_q, sanitize_return_q,
+)
 
 
 def _priority_choices():
@@ -449,13 +452,90 @@ def _rule_id_from_query(query: str) -> int | None:
     return int(digits)
 
 
+def _editable_rules(rules, user):
+    """The rules (or fact rules) of `rules` that `user` may edit and delete:
+    their own, or all of them for a superuser."""
+    return rules if user.is_superuser else rules.filter(owner=user)
+
+
 def _rule_for_editor_or_404(request, pk):
-    """The rule `request.user` may edit: their own, or any rule for a superuser.
-    The rule keeps its owner either way."""
+    """The rule `request.user` may edit (_editable_rules). It keeps its owner
+    either way."""
     rules = ClassificationRule.objects.select_related('owner', 'owner__fenris_profile')
-    if not request.user.is_superuser:
-        rules = rules.filter(owner=request.user)
-    return get_object_or_404(rules, pk=pk)
+    return get_object_or_404(_editable_rules(rules, request.user), pk=pk)
+
+
+# The rules page's checkbox values are "<kind>-<pk>": rules and fact rules are
+# separate tables, so their ids overlap.
+_SELECTABLE_RULE_MODELS = {'rule': ClassificationRule, 'fact': FactRule}
+
+
+def _compile_rule_search(pattern) -> tuple:
+    """`(compiled, error)` for the rules page's regex search: case-insensitive,
+    ^ and $ at each line (block and script rules have several). Only patterns
+    re2 runs in linear time, since every rule's text is searched."""
+    compiled = regex_engine.compile(pattern, ignore_case=True, multiline=True, fallback=False)
+    if compiled is None:
+        try:
+            re.compile(pattern)
+        except re.error as error:
+            return None, f'Invalid regex: {error}.'
+        return None, 'This regex uses constructs the search does not support (lookahead, lookbehind or backreferences).'
+    if not regex_engine.RE2_AVAILABLE and evaluate_regex_pattern(pattern)['is_slow']:
+        return None, 'This regex is too slow to run against every rule.'
+    return compiled, None
+
+
+def _pks_matching_regex(queryset, compiled, *fields) -> list:
+    """The pks of the rows of `queryset` where `compiled` is found in one of the text `fields`."""
+    return [
+        pk for pk, *texts in queryset.order_by().values_list('pk', *fields)
+        if any(compiled.search(text) for text in texts if text)
+    ]
+
+
+def _other_rule_owners(user) -> list:
+    """The names of the users other than `user` who own rules or fact rules."""
+    return list(
+        User.objects.exclude(pk=user.pk)
+        .filter(
+            Exists(ClassificationRule.objects.filter(owner=OuterRef('pk')))
+            | Exists(FactRule.objects.filter(owner=OuterRef('pk')))
+        )
+        .order_by('username').values_list('username', flat=True)
+    )
+
+
+def _selectable_rule_ids(rules, fact_rules, user) -> list:
+    """The checkbox values of every rule and fact rule in the two querysets
+    that `user` may delete."""
+    return [
+        f'{kind}-{pk}'
+        for kind, queryset in (('rule', rules), ('fact', fact_rules))
+        for pk in _editable_rules(queryset, user).order_by().values_list('pk', flat=True)
+    ]
+
+
+def _delete_selected_rules(selected, user) -> int:
+    """Delete the rules and fact rules named by the checkbox values in
+    `selected`; returns how many. Values that are malformed, already deleted
+    or not `user`'s to delete are left alone."""
+    pks_by_kind = {kind: set() for kind in _SELECTABLE_RULE_MODELS}
+    for value in selected:
+        match = re.fullmatch(r'([a-z]+)-([0-9]{1,18})', value)
+        if match and match[1] in pks_by_kind:
+            pks_by_kind[match[1]].add(int(match[2]))
+    deleted = 0
+    owner_ids = set()
+    with transaction.atomic():
+        for kind, model in _SELECTABLE_RULE_MODELS.items():
+            rules = _editable_rules(model.objects.filter(pk__in=pks_by_kind[kind]), user)
+            owner_ids.update(rules.order_by().values_list('owner_id', flat=True).distinct())
+            # delete() also counts cascaded rows (tags, conditions, log hits).
+            deleted += rules.delete()[1].get(model._meta.label, 0)
+    for owner in User.objects.filter(pk__in=owner_ids).select_related('fenris_profile'):
+        invalidate_for_rule_owner(owner)
+    return deleted
 
 
 def _apply_rule_edit(rule, form: dict, user) -> str | None:
@@ -772,6 +852,22 @@ def rules_view(request):
             messages.success(request, 'Rule deleted.')
             return redirect_with_return_q('rules', request.POST.get('return_q', ''))
 
+        if action == 'delete_selected':
+            selected = collect_selected_ids(request.POST, 'selected_rules')
+            if not selected:
+                messages.error(request, 'Select at least one rule to delete.')
+            else:
+                deleted = _delete_selected_rules(selected, request.user)
+                skipped = len(selected) - deleted
+                if deleted:
+                    messages.success(request, f'{deleted} rule{"" if deleted == 1 else "s"} deleted.')
+                if skipped:
+                    messages.warning(
+                        request,
+                        f'{skipped} selected rule{"" if skipped == 1 else "s"} skipped: already deleted or not yours.',
+                    )
+            return redirect_with_return_q('rules', request.POST.get('return_q', ''))
+
         if action == 'toggle':
             pk = request.POST.get('pk', '').strip()
             rule = _rule_for_editor_or_404(request, pk)
@@ -780,14 +876,14 @@ def rules_view(request):
             invalidate_for_rule_owner(rule.owner)
             label = 'enabled' if rule.is_enabled else 'disabled'
             messages.success(request, f'Rule {label}.')
-            return redirect('rules')
+            return redirect_with_return_q('rules', request.POST.get('return_q', ''))
 
     filter_mode = request.GET.get('filter', 'own')
     filter_status = request.GET.get('status', '')
     filter_match = request.GET.get('match', '')
     search_q = request.GET.get('q', '').strip()
     search_mode = request.GET.get('search_mode', 'text')
-    if search_mode not in ('text', 'line', 'id'):
+    if search_mode not in ('text', 'regex', 'line', 'id'):
         search_mode = 'text'
     sort = request.GET.get('sort', DEFAULT_RULE_SORT)
     if sort not in RULE_SORTS:
@@ -795,21 +891,28 @@ def rules_view(request):
     # `usage=unused`: only rules that decide no log (as last analyzed).
     filter_usage = 'unused' if request.GET.get('usage') == 'unused' else ''
 
-    # A helper training with their own rules sees only those: no all/others
-    # tabs, and an id search finds only their own rules.
+    # A helper training with their own rules sees only those: no owner
+    # select, and an id search finds only their own rules.
     restricted = is_rule_restricted(request.user)
     if restricted:
         filter_mode = 'own'
+    # The other helpers with rules, for the owner select ("my rules" covers the user).
+    rule_owners = [] if restricted else _other_rule_owners(request.user)
     if filter_mode == 'all':
         owner_q = Q()
     elif filter_mode == 'others':
         owner_q = ~Q(owner=request.user)
-    else:
+    elif filter_mode in ('own', request.user.username) or not User.objects.filter(username=filter_mode).exists():
         filter_mode = 'own'
         owner_q = Q(owner=request.user)
+    else:
+        owner_q = Q(owner__username=filter_mode)
+        if filter_mode not in rule_owners:
+            # Their last rule was just deleted: still the filter in use.
+            rule_owners = sorted([*rule_owners, filter_mode])
     rules = ClassificationRule.objects.select_related('owner', 'owner__fenris_profile')
     # The id search ("27617" or "#27617") finds that rule whoever owns it -- ids
-    # come up in the MCP API and analyzer tooltips, and the own/others tab should
+    # come up in the MCP API and analyzer tooltips, and the owner filter should
     # not hide the one rule asked for. Text search does not look at ids.
     id_search = search_mode == 'id' and bool(search_q)
     search_rule_id = _rule_id_from_query(search_q) if id_search else None
@@ -838,13 +941,30 @@ def rules_view(request):
     else:
         filter_priority = ''
 
-    # Appended to the tab, clear and pagination links so they keep these filters.
+    # Creation date range, both days included; one end may be open.
+    created_from = parse_date_param(request.GET.get('created_from'))
+    created_to = parse_date_param(request.GET.get('created_to'))
+    if created_from and created_to and created_from > created_to:
+        created_from, created_to = created_to, created_from
+    created_q = Q()
+    if created_from:
+        created_q &= Q(created_at__date__gte=created_from)
+    if created_to:
+        created_q &= Q(created_at__date__lte=created_to)
+    rules = rules.filter(created_q)
+
+    # Appended to the clear and pagination links so they keep these filters.
     extra_filter_params = [('tags', tag_id) for tag_id in filter_tag_ids]
     if filter_priority:
         extra_filter_params.append(('priority', filter_priority))
     if filter_usage:
         rules = without_hits(rules)
         extra_filter_params.append(('usage', filter_usage))
+    # "clear" empties the search form: the text and the dates.
+    clear_filter_query = ('&' + urlencode(extra_filter_params)) if extra_filter_params else ''
+    for name, day in (('created_from', created_from), ('created_to', created_to)):
+        if day:
+            extra_filter_params.append((name, day.isoformat()))
     extra_filter_query = ('&' + urlencode(extra_filter_params)) if extra_filter_params else ''
 
     from .facts import FACT_STATUS_VALUE
@@ -857,7 +977,7 @@ def rules_view(request):
         and not filter_usage
         and not (sort == 'usage' and not search_q and filter_status != FACT_STATUS_VALUE)
     )
-    fact_rules = FactRule.objects.select_related('owner', 'fact').filter(owner_q) if show_fact_rules \
+    fact_rules = FactRule.objects.select_related('owner', 'fact').filter(owner_q, created_q) if show_fact_rules \
         else FactRule.objects.none()
     if filter_status == FACT_STATUS_VALUE:
         rules = rules.none()
@@ -870,6 +990,7 @@ def rules_view(request):
         fact_rules = fact_rules.filter(match_type=filter_match)
     merge_key = None
     counted_rules = None
+    search_error = None
     if search_q:
         if search_mode == 'line':
             line_key = resolve_user_rule_set_key(request.user) if restricted else SHARED_RULE_SET_KEY
@@ -888,6 +1009,16 @@ def rules_view(request):
             ).order_by('-updated_at')
         elif search_mode == 'id':
             rules = rules.filter(pk=search_rule_id) if search_rule_id is not None else rules.none()
+        elif search_mode == 'regex':
+            # The fields the text search looks in.
+            compiled, search_error = _compile_rule_search(search_q)
+            if search_error:
+                rules, fact_rules = rules.none(), fact_rules.none()
+            else:
+                rules = rules.filter(pk__in=_pks_matching_regex(rules, compiled, 'source_text', 'description'))
+                fact_rules = fact_rules.filter(
+                    pk__in=_pks_matching_regex(fact_rules, compiled, 'source_text', 'description', 'fact__name'),
+                ).order_by('-updated_at')
         else:
             rules = rules.filter(Q(source_text__icontains=search_q) | Q(description__icontains=search_q))
             fact_rules = fact_rules.filter(
@@ -907,6 +1038,11 @@ def rules_view(request):
         else:
             fact_rules = fact_rules.order_by('match_type', 'source_text', 'pk')
 
+    # "select all matching": the ids behind this list, from the same filters.
+    if request.GET.get('select') == 'all':
+        listed = rules if counted_rules is None else counted_rules
+        return JsonResponse({'ids': _selectable_rule_ids(listed, fact_rules, request.user)})
+
     paginator = Paginator(_MixedRules(rules, fact_rules, merge_key, counted_rules), 12)
     page_obj = paginator.get_page(request.GET.get('page'))
     # How many logs each listed rule decides (one query per rule set on the page).
@@ -915,16 +1051,36 @@ def rules_view(request):
     context = {
         'page_obj': page_obj,
         'filter_mode': filter_mode,
+        # The owner select: (`filter` value, label), then each helper with rules.
+        'owner_choices': [
+            ('own', 'my rules'), ('all', 'all rules'), ('others', "others' rules"),
+            *((username, username) for username in rule_owners),
+        ],
         'rules_restricted': restricted,
+        # An id search ignores the owner filter, so it can list own rules under any.
+        'can_bulk_delete': request.user.is_superuser or filter_mode in ('own', 'all') or id_search,
+        # Every listed rule is the user's to delete: "select all matching" can say how many.
+        'all_listed_deletable': (
+            request.user.is_superuser or restricted or (filter_mode == 'own' and not id_search)
+        ),
         'filter_status': filter_status,
         'filter_match': filter_match,
         'selected_tags': selected_tags,
         'filter_priority': filter_priority,
         'filter_usage': filter_usage,
+        'filter_created_from': created_from.isoformat() if created_from else '',
+        'filter_created_to': created_to.isoformat() if created_to else '',
         'extra_filter_query': extra_filter_query,
+        'clear_filter_query': clear_filter_query,
+        # Anything "clear all" would reset.
+        'any_filter_set': bool(
+            filter_mode != 'own' or filter_status or filter_match or search_q or extra_filter_query
+            or sort != DEFAULT_RULE_SORT
+        ),
         'tag_filter_title': 'only rules that have every selected tag',
         'search_q': search_q,
         'search_mode': search_mode,
+        'search_error': search_error,
         'sort': sort,
         'current_query_string': request.GET.urlencode(),
         'status_choices': ClassificationRule.STATUS_CHOICES,

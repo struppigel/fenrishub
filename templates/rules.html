@@ -36,6 +36,20 @@
         gap: 8px;
     }
 
+    /* The bulk selection checkbox, or the gap for a rule the user cannot delete. */
+    .rule-select {
+        width: 13px;
+        height: 13px;
+        margin: 0;
+        flex-shrink: 0;
+    }
+
+    .bulk-controls {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+    }
+
     .rule-status-badge {
         display: inline-block;
         min-width: 20px;
@@ -87,6 +101,13 @@
         flex: 1;
     }
 
+    .rule-created {
+        font-size: 11px;
+        color: var(--la-text-muted);
+        flex-shrink: 0;
+        font-variant-numeric: tabular-nums;
+    }
+
     .rule-owner {
         font-size: 11px;
         color: var(--la-text-muted);
@@ -135,6 +156,11 @@
         overflow-wrap: anywhere;
     }
 
+    /* Under the source text: the checkbox and its gap move that right. */
+    .rule-row:has(> .rule-select) ~ .rule-description {
+        padding-left: 129px;
+    }
+
     .rule-act {
         display: inline-flex;
         align-items: center;
@@ -174,37 +200,6 @@
         white-space: nowrap;
     }
 
-    .filter-tabs {
-        display: flex;
-        gap: 4px;
-        margin-bottom: 10px;
-        align-items: center;
-        flex-wrap: wrap;
-    }
-
-    .filter-tabs .spacer {
-        flex: 1;
-    }
-
-    .filter-tabs a {
-        padding: 4px 10px;
-        font-size: 12px;
-        color: var(--la-text-muted);
-        text-decoration: none;
-        border: 1px solid var(--la-border);
-        background-color: var(--la-bg-1);
-    }
-
-    .filter-tabs a:hover {
-        color: var(--la-text-primary);
-        text-decoration: underline;
-    }
-
-    .filter-tabs a.active {
-        color: var(--la-text-primary);
-        border-color: var(--la-text-primary);
-    }
-
     .search-bar {
         display: flex;
         flex-wrap: wrap;
@@ -217,6 +212,11 @@
         flex: 1;
         padding: 6px 8px;
         font-size: 12px;
+    }
+
+    /* Picked tags lengthen the row, which wraps, instead of squeezing the search text. */
+    .search-bar > input[name="q"] {
+        min-width: 260px;
     }
 
     /* Only the bar's own buttons (search, clear): the tag picker's chip "x"
@@ -235,6 +235,48 @@
         flex-wrap: wrap;
     }
 
+    .created-range {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        font-size: 12px;
+        color: var(--la-text-muted);
+    }
+
+    .created-range input[type="date"] {
+        padding: 5px 6px;
+        background-color: var(--la-bg-1);
+        color: var(--la-text-main);
+        border: 1px solid var(--la-border);
+        font-family: inherit;
+        font-size: 12px;
+        color-scheme: dark;
+    }
+
+    .list-head {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        margin-bottom: 8px;
+    }
+
+    .list-head .spacer {
+        flex: 1;
+    }
+
+    .list-head > a {
+        padding: 4px 10px;
+        font-size: 12px;
+        color: var(--la-text-muted);
+        text-decoration: none;
+        border: 1px solid var(--la-border);
+        background-color: var(--la-bg-1);
+    }
+
+    .list-head > a:hover {
+        text-decoration: underline;
+    }
+
     .filter-dropdowns select {
         width: auto;
         padding: 4px 8px;
@@ -243,6 +285,11 @@
         border: 1px solid var(--la-border);
         font-family: inherit;
         font-size: 12px;
+    }
+
+    /* Its longest option would push "clear all" to a second line. */
+    .filter-dropdowns .status-select {
+        width: 150px;
     }
 
     .search-mode-select {
@@ -312,37 +359,43 @@
 
 {% block content %}
 <div>
-    <div class="filter-tabs">
-        <a href="?filter=own{% if filter_status %}&status={{ filter_status }}{% endif %}{% if filter_match %}&match={{ filter_match }}{% endif %}{% if search_q %}&q={{ search_q|urlencode }}{% endif %}{% if search_mode != 'text' %}&search_mode={{ search_mode }}{% endif %}{% if sort != 'recent' %}&sort={{ sort }}{% endif %}{{ extra_filter_query }}" {% if filter_mode == 'own' %}class="active"{% endif %}>own</a>
-        {% if not rules_restricted %}
-        <a href="?filter=others{% if filter_status %}&status={{ filter_status }}{% endif %}{% if filter_match %}&match={{ filter_match }}{% endif %}{% if search_q %}&q={{ search_q|urlencode }}{% endif %}{% if search_mode != 'text' %}&search_mode={{ search_mode }}{% endif %}{% if sort != 'recent' %}&sort={{ sort }}{% endif %}{{ extra_filter_query }}" {% if filter_mode == 'others' %}class="active"{% endif %}>others</a>
-        <a href="?filter=all{% if filter_status %}&status={{ filter_status }}{% endif %}{% if filter_match %}&match={{ filter_match }}{% endif %}{% if search_q %}&q={{ search_q|urlencode }}{% endif %}{% if search_mode != 'text' %}&search_mode={{ search_mode }}{% endif %}{% if sort != 'recent' %}&sort={{ sort }}{% endif %}{{ extra_filter_query }}" {% if filter_mode == 'all' %}class="active"{% endif %}>all</a>
-        {% endif %}
-        <span class="spacer"></span>
-        {% if not is_guest %}<a href="{% url 'fact_add' %}">add fact</a>{% endif %}
-        <a href="{% url 'add_rule' %}">add rule</a>
-    </div>
-
     <form method="get" class="search-bar">
         <input type="hidden" name="filter" value="{{ filter_mode }}">
         {% if filter_status %}<input type="hidden" name="status" value="{{ filter_status }}">{% endif %}
         {% if filter_match %}<input type="hidden" name="match" value="{{ filter_match }}">{% endif %}
         {% if sort != 'recent' %}<input type="hidden" name="sort" value="{{ sort }}">{% endif %}
         {% if filter_priority %}<input type="hidden" name="priority" value="{{ filter_priority }}">{% endif %}
+        {% if filter_usage %}<input type="hidden" name="usage" value="{{ filter_usage }}">{% endif %}
         <select name="search_mode" class="search-mode-select">
             <option value="text" {% if search_mode == 'text' %}selected{% endif %}>text search</option>
+            <option value="regex" {% if search_mode == 'regex' %}selected{% endif %}>match by regex</option>
             <option value="line" {% if search_mode == 'line' %}selected{% endif %}>match by line</option>
             <option value="id" {% if search_mode == 'id' %}selected{% endif %}>rule id</option>
         </select>
-        <input type="text" name="q" value="{{ search_q }}" placeholder="{% if search_mode == 'line' %}Paste a log line...{% elif search_mode == 'id' %}Rule id, e.g. 27617...{% else %}Search rules...{% endif %}">
+        <input type="text" name="q" value="{{ search_q }}" placeholder="{% if search_mode == 'regex' %}Search rules by regex...{% elif search_mode == 'line' %}Paste a log line...{% elif search_mode == 'id' %}Rule id, e.g. 27617...{% else %}Search rules...{% endif %}">
         {# Picked tags travel as repeated `tags` params; picking one submits the form. #}
         {% include "partials/tag_filter_picker.html" %}
+        <span class="created-range" title="only rules created in this range, both days included">
+            <input type="date" name="created_from" value="{{ filter_created_from }}" aria-label="created from">
+            -
+            <input type="date" name="created_to" value="{{ filter_created_to }}" aria-label="created until">
+        </span>
         <button type="submit">search</button>
-        {% if search_q %}<a href="?filter={{ filter_mode }}{% if filter_status %}&status={{ filter_status }}{% endif %}{% if filter_match %}&match={{ filter_match }}{% endif %}{% if sort != 'recent' %}&sort={{ sort }}{% endif %}{{ extra_filter_query }}"><button type="button">clear</button></a>{% endif %}
+        {% if search_q or filter_created_from or filter_created_to %}<a href="?filter={{ filter_mode|urlencode }}{% if filter_status %}&status={{ filter_status }}{% endif %}{% if filter_match %}&match={{ filter_match }}{% endif %}{% if sort != 'recent' %}&sort={{ sort }}{% endif %}{{ clear_filter_query }}"><button type="button" title="clear the search text and the dates">clear</button></a>{% endif %}
     </form>
 
+    {% if search_error %}<div class="error-box">{{ search_error }}</div>{% endif %}
+
     <div class="filter-dropdowns">
-        <select onchange="applyFilter('status', this.value)">
+        {% if not rules_restricted %}
+        {# Each option is the link to that owner's rules, with every other filter kept. #}
+        <select id="ownerFilter" autocomplete="off" onchange="window.location = this.value" title="filter by owner">
+            {% for value, label in owner_choices %}
+            <option value="?filter={{ value|urlencode }}{% if filter_status %}&status={{ filter_status }}{% endif %}{% if filter_match %}&match={{ filter_match }}{% endif %}{% if search_q %}&q={{ search_q|urlencode }}{% endif %}{% if search_mode != 'text' %}&search_mode={{ search_mode }}{% endif %}{% if sort != 'recent' %}&sort={{ sort }}{% endif %}{{ extra_filter_query }}" {% if value == filter_mode %}selected{% endif %}>{{ label }}</option>
+            {% endfor %}
+        </select>
+        {% endif %}
+        <select class="status-select" onchange="applyFilter('status', this.value)">
             <option value="">all statuses</option>
             {% for code, label in status_choices %}
             <option value="{{ code }}" {% if filter_status == code %}selected{% endif %}>{{ code }} - {{ label }}</option>
@@ -372,11 +425,28 @@
             <option value="">any usage</option>
             <option value="unused" {% if filter_usage == 'unused' %}selected{% endif %}>unused</option>
         </select>
+        {% if any_filter_set %}<a href="{% url 'rules' %}" class="search-filter-clear" title="reset the search and every filter, also the owner and the order">clear all</a>{% endif %}
     </div>
 
     {% if selected_tags|length == 1 %}
     <div class="rule-count"><a href="{% url 'rule_tags' %}?edit={{ selected_tags.0.id }}">edit tag {{ selected_tags.0.name }}</a></div>
     {% endif %}
+
+    <div class="list-head">
+        {% if can_bulk_delete and page_obj.paginator.count %}
+        <form id="bulkRulesForm" method="post" class="bulk-controls">
+            {% csrf_token %}
+            <input type="hidden" name="action" value="delete_selected">
+            <input type="hidden" name="return_q" value="{{ current_query_string }}">
+            <button type="button" class="rule-act" id="selectAllRules" title="select every rule you can delete that matches the filters and search, on all pages">select all{% if all_listed_deletable %} {{ page_obj.paginator.count }}{% endif %} matching</button>
+            <button type="submit" class="rule-act rule-act-del" onclick="return confirmDeleteSelectedRules();" title="permanently delete the selected rules">delete selected</button>
+            {% include 'partials/selection_indicator.html' %}
+        </form>
+        {% endif %}
+        <span class="spacer"></span>
+        {% if not is_guest %}<a href="{% url 'fact_add' %}">add fact</a>{% endif %}
+        <a href="{% url 'add_rule' %}">add rule</a>
+    </div>
 
     <div class="rule-count">{{ page_obj.paginator.count }} rule{{ page_obj.paginator.count|pluralize }} found{% if page_obj.paginator.num_pages > 1 %} &middot; page {{ page_obj.number }} of {{ page_obj.paginator.num_pages }}{% endif %}</div>
 
@@ -386,12 +456,14 @@
         {# A fact rule: records its fact where it matches, sets no status. #}
         <div class="rule-item{% if not rule.is_enabled %} disabled{% endif %}">
             <div class="rule-row">
+                {% if rule.owner_id == request.user.id or request.user.is_superuser %}<input type="checkbox" class="rule-select" form="bulkRulesForm" name="selected_rules" value="fact-{{ rule.pk }}" autocomplete="off" aria-label="select fact rule {{ rule.pk }}">{% elif can_bulk_delete %}<span class="rule-select"></span>{% endif %}
                 <span class="rule-status-badge" title="fact rule: records a fact where it matches, sets no status">fact</span>
                 <span class="rule-match-type">{{ rule.get_match_type_display }}</span>
                 {% if rule.whole_log %}<span class="rule-flag" title="evaluated once against the whole log">whole log</span>{% endif %}
                 <span class="rule-fact">&rarr; <a href="{% url 'fact_edit' rule.fact_id %}" title="the fact it records">{{ rule.fact.name }}</a></span>
                 <span class="rule-source" title="{{ rule.source_text }}">{{ rule|highlight_parsed }}</span>
                 {% if filter_mode != 'own' or rule.owner_id != request.user.id %}<span class="rule-owner">{{ rule.owner.username }}</span>{% endif %}
+                <span class="rule-created" title="created {{ rule.created_at|date:"Y-m-d H:i" }}">{{ rule.created_at|date:"Y-m-d" }}</span>
                 <div class="rule-actions">
                     <button type="button" class="rule-act view-btn" data-name="fact rule #{{ rule.pk }} &middot; {{ rule.get_match_type_display }} &rarr; {{ rule.fact.name }}" data-content-id="fact-rule-source-{{ rule.pk }}" data-details-id="fact-rule-details-{{ rule.pk }}" title="show all details">view</button>
                     {% if rule.owner_id == request.user.id or request.user.is_superuser %}
@@ -408,6 +480,7 @@
         {% else %}
         <div class="rule-item{% if not rule.is_enabled %} disabled{% endif %}">
             <div class="rule-row">
+                {% if rule.owner_id == request.user.id or request.user.is_superuser %}<input type="checkbox" class="rule-select" form="bulkRulesForm" name="selected_rules" value="rule-{{ rule.pk }}" autocomplete="off" aria-label="select rule {{ rule.pk }}">{% elif can_bulk_delete %}<span class="rule-select"></span>{% endif %}
                 <span class="rule-status-badge {{ rule.status_css_class }}">{{ rule.status }}</span>
                 <span class="rule-match-type">{{ rule.get_match_type_display }}</span>
                 {% if rule.whole_log %}<span class="rule-flag" title="evaluated once against the whole log">whole log</span>{% endif %}
@@ -418,11 +491,12 @@
                 <span class="rule-priority" title="rule id">#{{ rule.pk }}</span>
                 <span class="rule-source" title="{{ rule.source_text }}">{{ rule|highlight_parsed }}</span>
                 {% if filter_mode != 'own' or rule.owner_id != request.user.id %}<span class="rule-owner">{{ rule.owner.username }}</span>{% endif %}
+                <span class="rule-created" title="created {{ rule.created_at|date:"Y-m-d H:i" }}">{{ rule.created_at|date:"Y-m-d" }}</span>
                 <span class="rule-usage" title="logs this rule decides in its rule set, as last analyzed; rescan to update">{% include "partials/rule_usage.html" with count=rule.log_count pending=rule.not_counted_yet %}</span>
                 <div class="rule-actions">
                     <button type="button" class="rule-act view-btn" data-name="rule #{{ rule.pk }} &middot; {{ rule.status }} &middot; {{ rule.get_match_type_display }} &middot; p{{ rule.priority }}" data-content-id="rule-source-{{ rule.pk }}" data-details-id="rule-details-{{ rule.pk }}" title="show all details">view</button>
                     {% if rule.owner_id == request.user.id or request.user.is_superuser %}
-                    <form method="post"><input type="hidden" name="action" value="toggle"><input type="hidden" name="pk" value="{{ rule.pk }}">{% csrf_token %}<button type="submit" class="rule-act">{% if rule.is_enabled %}disable{% else %}enable{% endif %}</button></form>
+                    <form method="post"><input type="hidden" name="action" value="toggle"><input type="hidden" name="pk" value="{{ rule.pk }}"><input type="hidden" name="return_q" value="{{ current_query_string }}">{% csrf_token %}<button type="submit" class="rule-act">{% if rule.is_enabled %}disable{% else %}enable{% endif %}</button></form>
                     <a class="rule-act" href="{% url 'edit_rule' rule.pk %}?return_q={{ current_query_string|urlencode }}">edit</a>
                     <form method="post"><input type="hidden" name="action" value="delete"><input type="hidden" name="pk" value="{{ rule.pk }}"><input type="hidden" name="return_q" value="{{ current_query_string }}">{% csrf_token %}<button type="submit" class="rule-act rule-act-del" onclick="return confirm('Delete this rule?{% if rule.log_count %} It decides {{ rule.log_count }} log{{ rule.log_count|pluralize }} as last analyzed.{% endif %}');">delete</button></form>
                     {% endif %}
@@ -444,19 +518,19 @@
     {% if page_obj.paginator.num_pages > 1 %}
     <div class="pagination">
         {% if page_obj.has_previous %}
-        <a href="?page={{ page_obj.previous_page_number }}&filter={{ filter_mode }}{% if filter_status %}&status={{ filter_status }}{% endif %}{% if filter_match %}&match={{ filter_match }}{% endif %}{% if search_q %}&q={{ search_q|urlencode }}{% endif %}{% if search_mode != 'text' %}&search_mode={{ search_mode }}{% endif %}{% if sort != 'recent' %}&sort={{ sort }}{% endif %}{{ extra_filter_query }}">prev</a>
+        <a href="?page={{ page_obj.previous_page_number }}&filter={{ filter_mode|urlencode }}{% if filter_status %}&status={{ filter_status }}{% endif %}{% if filter_match %}&match={{ filter_match }}{% endif %}{% if search_q %}&q={{ search_q|urlencode }}{% endif %}{% if search_mode != 'text' %}&search_mode={{ search_mode }}{% endif %}{% if sort != 'recent' %}&sort={{ sort }}{% endif %}{{ extra_filter_query }}">prev</a>
         {% endif %}
         {% for num in page_obj.paginator.page_range %}
             {% if num == page_obj.number %}
             <span class="current-page">{{ num }}</span>
             {% elif num == 1 or num == page_obj.paginator.num_pages or num >= page_obj.number|add:"-2" and num <= page_obj.number|add:"2" %}
-            <a href="?page={{ num }}&filter={{ filter_mode }}{% if filter_status %}&status={{ filter_status }}{% endif %}{% if filter_match %}&match={{ filter_match }}{% endif %}{% if search_q %}&q={{ search_q|urlencode }}{% endif %}{% if search_mode != 'text' %}&search_mode={{ search_mode }}{% endif %}{% if sort != 'recent' %}&sort={{ sort }}{% endif %}{{ extra_filter_query }}">{{ num }}</a>
+            <a href="?page={{ num }}&filter={{ filter_mode|urlencode }}{% if filter_status %}&status={{ filter_status }}{% endif %}{% if filter_match %}&match={{ filter_match }}{% endif %}{% if search_q %}&q={{ search_q|urlencode }}{% endif %}{% if search_mode != 'text' %}&search_mode={{ search_mode }}{% endif %}{% if sort != 'recent' %}&sort={{ sort }}{% endif %}{{ extra_filter_query }}">{{ num }}</a>
             {% elif num == 2 or num == page_obj.paginator.num_pages|add:"-1" %}
             <span class="ellipsis">&hellip;</span>
             {% endif %}
         {% endfor %}
         {% if page_obj.has_next %}
-        <a href="?page={{ page_obj.next_page_number }}&filter={{ filter_mode }}{% if filter_status %}&status={{ filter_status }}{% endif %}{% if filter_match %}&match={{ filter_match }}{% endif %}{% if search_q %}&q={{ search_q|urlencode }}{% endif %}{% if search_mode != 'text' %}&search_mode={{ search_mode }}{% endif %}{% if sort != 'recent' %}&sort={{ sort }}{% endif %}{{ extra_filter_query }}">next</a>
+        <a href="?page={{ page_obj.next_page_number }}&filter={{ filter_mode|urlencode }}{% if filter_status %}&status={{ filter_status }}{% endif %}{% if filter_match %}&match={{ filter_match }}{% endif %}{% if search_q %}&q={{ search_q|urlencode }}{% endif %}{% if search_mode != 'text' %}&search_mode={{ search_mode }}{% endif %}{% if sort != 'recent' %}&sort={{ sort }}{% endif %}{{ extra_filter_query }}">next</a>
         {% endif %}
     </div>
     {% endif %}
@@ -486,13 +560,49 @@ function applyFilter(param, value) {
     } else {
         url.searchParams.delete(param);
     }
+    // Another list: start on its first page.
+    url.searchParams.delete('page');
     window.location = url;
 }
 
 document.querySelector('.search-mode-select').addEventListener('change', function () {
     const input = document.querySelector('.search-bar input[name="q"]');
-    const placeholders = { line: 'Paste a log line...', id: 'Rule id, e.g. 27617...' };
+    const placeholders = { regex: 'Search rules by regex...', line: 'Paste a log line...', id: 'Rule id, e.g. 27617...' };
     input.placeholder = placeholders[this.value] || 'Search rules...';
 });
 </script>
+{% endblock %}
+
+{% block extra_js %}
+{% if can_bulk_delete and page_obj.paginator.count %}
+<script>
+const ruleSelection = createSelectionManager({
+    storageKey: 'fenrishub_selected_rules',
+    formId: 'bulkRulesForm',
+    checkboxClass: 'rule-select',
+    inputName: 'selected_rules',
+});
+ruleSelection.init();
+
+function confirmDeleteSelectedRules() {
+    return ruleSelection.confirmAction(
+        'Select at least one rule to delete.',
+        'Permanently delete {n} selected rule(s)? This cannot be undone.',
+    );
+}
+
+document.getElementById('selectAllRules').addEventListener('click', async function () {
+    const url = new URL(window.location);
+    url.searchParams.set('select', 'all');
+    this.disabled = true;
+    const { status, body } = await Fenris.requestJson(url, { method: 'GET' });
+    this.disabled = false;
+    if (status !== 200 || !body || !Array.isArray(body.ids)) {
+        alert('Could not select the matching rules. Please try again.');
+        return;
+    }
+    ruleSelection.addAll(body.ids);
+});
+</script>
+{% endif %}
 {% endblock %}

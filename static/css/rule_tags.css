@@ -28,6 +28,18 @@
     cursor: pointer;
 }
 
+/* "clear tags" after the chips of a tag filter. */
+.tag-picker-clear {
+    padding: 0 4px;
+    border: none;
+    background: none;
+    color: var(--la-text-muted);
+    font-size: 11px;
+    white-space: nowrap;
+    cursor: pointer;
+}
+
+.tag-picker-clear:hover,
 .tag-chip-remove:hover,
 .tag-chip-action:hover,
 button.tag-chip:hover {
