@@ -915,6 +915,25 @@ class RulesViewTests(TestCase):
             ["evil34.exe"],
         )
 
+    def test_match_by_regex_keeps_spaces_at_the_ends(self):
+        for text in ("temp dir", "C:\\Temp\\x"):
+            ClassificationRule.objects.create(owner=self.user, status="B", match_type="substring", source_text=text)
+        for query in ("temp ", "temp\\ "):
+            with self.subTest(query):
+                response = self._regex_search(query)
+                self.assertEqual([rule.source_text for rule in response.context["page_obj"]], ["temp dir"])
+                self.assertContains(response, f'name="q" value="{query}"')
+        # Only spaces: no search, as in the other modes.
+        self.assertEqual(self._regex_search("  ").context["page_obj"].paginator.count, 2)
+
+    def test_match_by_regex_line_ends_in_text_saved_by_a_form(self):
+        self.client.post(reverse("rules"), {
+            "action": "create", "status": "B", "match_type": "substring", "source_text": "evil",
+            "description": "Family: Emotet\r\nsecond line",
+        })
+        self.assertIn("\r\n", ClassificationRule.objects.get().description)
+        self.assertEqual(self._regex_search("emotet$").context["page_obj"].paginator.count, 1)
+
     def test_match_by_regex_reports_unusable_patterns(self):
         ClassificationRule.objects.create(owner=self.user, status="B", match_type="exact", source_text="a(b")
         for query, message in (("a(b", "Invalid regex:"), ("a(?=b)", "constructs the search does not support")):

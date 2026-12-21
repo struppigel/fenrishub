@@ -50,15 +50,13 @@
             updateIndicator(stored.size);
         }
 
-        /* The form is being sent: add the selected ids that have no checkbox
-         * on this page, then forget the selection. Not kept as hidden inputs:
-         * thousands of them make every click take seconds. */
+        /* The form is being sent: post exactly the stored selection, which is
+         * what confirmAction counted, whatever the page's checkboxes show; then
+         * forget it. Not kept as hidden inputs: thousands of them make every
+         * click take seconds. */
         function addSelectionTo(formData) {
-            const visibleIds = new Set();
-            document.querySelectorAll(checkboxSelector).forEach(cb => visibleIds.add(cb.value));
-            getStored().forEach(id => {
-                if (!visibleIds.has(id)) formData.append(inputName, id);
-            });
+            formData.delete(inputName);
+            getStored().forEach(id => formData.append(inputName, id));
             clearStored();
         }
 
@@ -103,6 +101,12 @@
             if (form) {
                 form.addEventListener('formdata', event => addSelectionTo(event.formData));
             }
+
+            // Back to a page the browser kept: its ticks and count are those of
+            // when it was left, the selection may have changed since.
+            window.addEventListener('pageshow', event => {
+                if (event.persisted) syncToForm();
+            });
 
             const clearLink = document.getElementById('clearSelectionLink');
             if (clearLink) {

@@ -487,10 +487,11 @@ def _compile_rule_search(pattern) -> tuple:
 
 
 def _pks_matching_regex(queryset, compiled, *fields) -> list:
-    """The pks of the rows of `queryset` where `compiled` is found in one of the text `fields`."""
+    """The pks of the rows of `queryset` where `compiled` is found in one of the text `fields`.
+    Forms post line breaks as \\r\\n, which $ would not match before."""
     return [
         pk for pk, *texts in queryset.order_by().values_list('pk', *fields)
-        if any(compiled.search(text) for text in texts if text)
+        if any(compiled.search(text.replace('\r\n', '\n')) for text in texts if text)
     ]
 
 
@@ -885,6 +886,9 @@ def rules_view(request):
     search_mode = request.GET.get('search_mode', 'text')
     if search_mode not in ('text', 'regex', 'line', 'id'):
         search_mode = 'text'
+    if search_mode == 'regex' and search_q:
+        # Spaces at its ends are part of a regex.
+        search_q = request.GET['q']
     sort = request.GET.get('sort', DEFAULT_RULE_SORT)
     if sort not in RULE_SORTS:
         sort = DEFAULT_RULE_SORT
