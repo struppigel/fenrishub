@@ -28,7 +28,7 @@ from ..correlation_keys import line_path_keys
 from ..file_hashes import is_md5, is_sha256
 from ..log_types import LOG_TYPE_SPOR
 from ..models import HashVerdict, RuleTag, UploadedLog, UploadedLogFileHash
-from ..rule_sets import visible_uploads
+from ..rule_sets import off_statuses, visible_uploads
 from ..status_types import dominant_status
 from ..tagging import centralbox_tags_by_sha, tag_implications, with_implied
 from ..validators import PayloadValidator
@@ -422,7 +422,7 @@ def case_correlations_api(request):
 
 def _reverse_answer(uploaded_log, user):
     """The endpoint's answer for a log that is not an FRST / Addition log."""
-    result = reverse_correlations(uploaded_log, user, compute=True)
+    result = reverse_correlations(uploaded_log, user, compute=True, hidden_statuses=off_statuses(user))
     correlations, statuses, notes = {}, {}, {}
     for no, entries in result['lines'].items():
         text = result['texts'].get(no, '')
@@ -461,7 +461,7 @@ def page_reverse_correlation_context(uploaded_log, user):
     Stored correlations only (case_correlations.reverse_correlations); when
     one is outdated, `fresh` is false and the page asks `refresh_url`. Never raises."""
     try:
-        result = reverse_correlations(uploaded_log, user)
+        result = reverse_correlations(uploaded_log, user, hidden_statuses=off_statuses(user))
         if not result['lines'] and result['fresh']:
             return {}
         context = {

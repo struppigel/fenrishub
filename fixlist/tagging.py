@@ -64,7 +64,7 @@ from .models import (
     TAG_CATEGORY_COLOR_RE, ClassificationRule, FixlistSnippet, RuleTag, Speech, TagCategory, UploadedLog,
     UploadedLogAnalysis, sync_stat_line_tag_ids,
 )
-from .rule_sets import SHARED_RULE_SET_KEY, is_restricted_key
+from .rule_sets import SHARED_RULE_SET_KEY, is_restricted_key, split_viewer_key
 
 logger = logging.getLogger(__name__)
 
@@ -1532,6 +1532,9 @@ def _searched_rows(candidates, rule_set_key, restricted=False):
     """The querysets of cached analyses a tag search reads: the viewer's rule
     set first, then the shared one for logs the viewer has none for (never
     for a `restricted` helper training with their own rules)."""
+    # Statuses the viewer turned off: the plain rule set's rows (always there),
+    # without the tags of the rules left out (_shown_rule_links, _shown_line_hits).
+    rule_set_key, _off_statuses = split_viewer_key(rule_set_key)
     row_sets = [_fresh_analyses(candidates, rule_set_key)]
     if rule_set_key != SHARED_RULE_SET_KEY and not restricted:
         row_sets.append(
@@ -1539,6 +1542,24 @@ def _searched_rows(candidates, rule_set_key, restricted=False):
             .exclude(upload__in=row_sets[0].values('upload'))
         )
     return row_sets
+
+
+def _shown_rule_links(off_statuses=()):
+    """The rule-tag links, without the rules of `off_statuses`."""
+    links = ClassificationRule.tags.through.objects
+    return links.exclude(classificationrule__status__in=off_statuses) if off_statuses else links.all()
+
+
+def _shown_line_hits(line_hits, current, off_statuses):
+    """`line_hits` without the tags that look for one of `off_statuses`: they
+    would tell a viewer who turned it off that such a line is there. Stored
+    matches are shared, so they are left out on read only."""
+    if not off_statuses:
+        return line_hits
+    return {
+        tag_id: indexes for tag_id, indexes in line_hits.items()
+        if tag_id not in current or off_statuses.isdisjoint(current[tag_id].statuses or ())
+    }
 
 
 def logs_with_tags(tag_ids, rule_set_key, candidates):
@@ -1565,7 +1586,8 @@ def logs_with_tags(tag_ids, rule_set_key, candidates):
     sources = implying_tags(tag_ids, tag_implications())
     source_ids = set().union(*sources.values())
     rules_by_source = {}
-    links = ClassificationRule.tags.through.objects.filter(
+    _base_key, off_statuses = split_viewer_key(rule_set_key)
+    links = _shown_rule_links(off_statuses).filter(
         ruletag_id__in=source_ids,
     ).values_list('ruletag_id', 'classificationrule_id')
     for source_id, rule_id in links:
@@ -1616,7 +1638,7 @@ def logs_with_tags(tag_ids, rule_set_key, candidates):
     )
     for upload_pk, rule_ids, codes, line_hits in rows:
         analyzed.add(upload_pk)
-        if has_all_tags(rule_ids, codes, line_hits):
+        if has_all_tags(rule_ids, codes, _shown_line_hits(line_hits, current, off_statuses)):
             matched.add(upload_pk)
 
     # Scanner logs and Fixlogs carry tags only through their hashes' centralbox
@@ -1640,19 +1662,20 @@ def count_unanalyzed(candidates, analyzed):
     return sum(1 for pk in analyzable if pk not in analyzed)
 
 
-def tag_ids_by_key(rule_ids_by_key, codes_by_key, line_tag_ids_by_key=None, builtin_by_code=None):
+def tag_ids_by_key(rule_ids_by_key, codes_by_key, line_tag_ids_by_key=None, builtin_by_code=None, off_statuses=()):
     """``{key: set(tag_ids)}``: the tags found from each key's credited rules, warning codes and line tags.
 
     A tag is found the way attach_rule_tags finds one: a rule carrying it was
     credited, the tag's built-in warning fired, or (`line_tag_ids_by_key`,
     already resolved) one of the log's lines matched it. Two queries for any
-    number of keys (one, when `builtin_by_code` is passed in).
+    number of keys (one, when `builtin_by_code` is passed in). Rules of
+    `off_statuses` are left out.
     """
     line_tag_ids_by_key = line_tag_ids_by_key or {}
     tags_by_rule = {}
     all_rule_ids = set().union(*rule_ids_by_key.values()) if rule_ids_by_key else set()
     if all_rule_ids:
-        links = ClassificationRule.tags.through.objects.filter(
+        links = _shown_rule_links(off_statuses).filter(
             classificationrule_id__in=all_rule_ids,
         ).values_list('classificationrule_id', 'ruletag_id')
         for rule_id, tag_id in links:
@@ -1693,15 +1716,17 @@ def found_tags_by_upload(upload_pks, rule_set_key):
     codes_by_upload = {}
     line_tag_ids_by_upload = {}
     restricted = is_restricted_key(rule_set_key)
+    _base_key, off_statuses = split_viewer_key(rule_set_key)
     for upload_pk, rule_ids, codes, line_hits in _tag_rows(
         _searched_rows(candidates, rule_set_key, restricted), current, need_line_hits=not restricted,
     ):
         rule_ids_by_upload[upload_pk] = rule_ids
         codes_by_upload[upload_pk] = codes
-        line_tag_ids_by_upload[upload_pk] = set(line_hits)
+        line_tag_ids_by_upload[upload_pk] = set(_shown_line_hits(line_hits, current, off_statuses))
 
     tag_ids_by_upload = tag_ids_by_key(
         rule_ids_by_upload, codes_by_upload, line_tag_ids_by_upload, builtin_by_code=builtin_by_code,
+        off_statuses=off_statuses,
     ) if rule_ids_by_upload else {}
     # Scanner logs and Fixlogs: tags matched through their hashes' centralbox results.
     for upload_pk, hits in centralbox_tag_hits(upload_pks, tags=centralbox_tags).items():
@@ -1982,16 +2007,18 @@ def selected_tags_for_picker(tag_ids):
     ]
 
 
-def first_tagged_line(payload, tag_ids):
+def first_tagged_line(payload, tag_ids, off_statuses=frozenset()):
     """The text of the first line carrying one of `tag_ids` - through its deciding
-    rules or by meeting a tag's line conditions, its own or an implying tag's - or None."""
+    rules or by meeting a tag's line conditions, its own or an implying tag's - or
+    None. Rules of `off_statuses` and tags looking for them do not count."""
     wanted = set().union(set(tag_ids), *implying_tags(tag_ids, tag_implications()).values())
     rule_ids = set(
-        ClassificationRule.tags.through.objects.filter(ruletag_id__in=wanted)
+        _shown_rule_links(off_statuses).filter(ruletag_id__in=wanted)
         .values_list('classificationrule_id', flat=True)
     )
     line_tags = {tag_id: conditions for tag_id, conditions in current_line_tags().items() if tag_id in wanted}
-    hit_indexes = {index for indexes in LineTagMatcher(line_tags).hits(payload).values() for index in indexes}
+    line_hits = _shown_line_hits(LineTagMatcher(line_tags).hits(payload), line_tags, off_statuses)
+    hit_indexes = {index for indexes in line_hits.values() for index in indexes}
     for index, line in enumerate(payload.get('lines') or []):
         if index in hit_indexes or rule_ids.intersection(line.get('rule_ids') or []):
             return line.get('line')

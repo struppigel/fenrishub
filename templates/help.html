@@ -151,7 +151,7 @@
 
     <p>The buttons <strong>merge</strong> and <strong>mergalyze</strong> will:</p>
     <ul>
-        <li>create one log out of the selected ones</li>
+        <li>create one log out of the selected ones; the Addition log goes before the FRST log, or the other way round if you change <strong>merge order</strong> in your profile settings</li>
         <li>move the old, still separate logs into trash with <code>-trsh</code> suffix - that means in case you merged the wrong logs, you can still get the old ones back</li>
         <li>mergalyze will additionally open the merged log in the analyzer whereas merge stays on the uploads page</li>
     </ul>
@@ -283,6 +283,8 @@
 
     <p>The fixlist area is prefilled with a template. You can change this template in your profile settings. The response area starts empty.</p>
 
+    <p>The template can contain snippets: <strong>insert snippet...</strong> above it adds a placeholder such as <code>{SNIPPET:12:defender delete history}</code>. The analyzer replaces it with the current text of that snippet, so the template never goes out of date when you edit the snippet. Renaming the snippet is fine too. If the snippet was deleted or is no longer shared, the placeholder stays in the fixlist so you notice it.</p>
+
     <h2 id="fixlists">Fixes</h2>
 
     <p>The <strong>fixes</strong> entry in the menu opens the fixlist and response overview. It shows all fixes that you created. Other people can only see fixlists if they have the share link or token and if the fixlist is public. The token is a unique identifier for the fix.</p>
@@ -383,6 +385,8 @@
 
     <p>The programs are found in the Installed Programs and Packages of Addition.txt, in the browser extensions of FRST.txt, and in the file paths of the other lines, which also catches portable programs such as a Telegram folder on the desktop. It works for FRST, Addition and FRST&amp;Addition logs. For other logs, or with no log loaded, the placeholder is left in the text. When nothing fits, the placeholder and its empty line are removed.</p>
 
+    <p>You don't need the analyzer for this: the page of a FRST&amp;Addition log has a <strong>copy secure accounts</strong> button that copies the whole reply, filled in for that log. It uses your speech that contains <code>{ACCOUNT_ADVICE}</code>. If you have several, one you selected for the analyzer is preferred, then the first by name. If you have none, it uses one that another helper shares. Hover the button to see which speech it copies. Without any such speech, the button is not shown.</p>
+
     <p>Services that cannot be seen in a log (email, banking, online shops) belong in your own text around the placeholder, so they are always part of the reply.</p>
 
     <h3 id="suggested-speeches">Suggested speeches</h3>
@@ -411,6 +415,8 @@
     <p>Unassigned logs (general upload channel) always use the shared rule set. When a log gets assigned to you, it's re-analyzed against your effective rule set, and the counts in the uploads list switch to your view. The statistics page always reflects the shared rule set, regardless of who an upload is assigned to.</p>
 
     <p>The rules list itself shows all rules from all users regardless of mode - private just means &quot;don't include my rules in the shared pool and don't apply other people's rules to my logs.&quot;</p>
+
+    <p id="rule-statuses-off">In the same place you can turn single <strong>rule statuses</strong> off, e.g. B and ! to train finding malware yourself. You then see logs as if there were no rules with these statuses: in the analyzer, on the log page and in the counts and tags of the lists. The analyzer shows <strong>rules off</strong> as a reminder. This is only about what you see: the shared rule set, the statistics and what other helpers see stay the same, and rules you save still count for everyone if you are in shared mode. The rules list and the API keep showing all rules.</p>
 
     <p>After switching modes, cached analyses are dropped and re-computed the next time you open the analyzer for a log. You may briefly see a &quot;refreshing analysis...&quot; status while it rebuilds.</p>
 
@@ -578,7 +584,7 @@
 
     <h3 id="case-merge-logs">Merging logs from inside a case</h3>
 
-    <p>Each log row in a case has a checkbox on the left of the type badge. Tick two or more of them and press the <strong>merge</strong> button in the top action bar to combine the selected logs into a single merged log. The sources are moved to trash, the first selection's upload id is retained, and the merged log is linked to the case automatically. This works the same way as the merge button in the uploads view, but limited to the logs that are already part of this case.</p>
+    <p>Each log row in a case has a checkbox on the left of the type badge. Tick two or more of them and press the <strong>merge</strong> button in the top action bar to combine the selected logs into a single merged log. The sources are moved to trash, the first selection's upload id is retained, and the merged log is linked to the case automatically. This works the same way as the merge button in the uploads view, including the <strong>merge order</strong> from your profile settings, but limited to the logs that are already part of this case.</p>
 
     <p>If the selected logs belong to different forum usernames, you'll be asked which username to use for the merged log before the merge runs.</p>
 

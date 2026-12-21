@@ -213,6 +213,14 @@
         color: var(--la-warning-text);
     }
 
+    /* Reminds a helper who turned rule statuses off in their profile. */
+    .rules-off-note {
+        align-self: center;
+        padding: 0 4px;
+        color: var(--la-warning-text);
+        font-size: 12px;
+    }
+
     /* "hide all" next to the first open warning's x. */
     .analysis-warning-header-actions {
         display: flex;
@@ -318,6 +326,7 @@
         {% if not is_guest %}<button type="button" id="toggleLoadUploadButton">logs</button>{% endif %}
         <button type="button" id="copyFrstPathButton">FRST path</button>
         <button type="button" id="analysisWarningsRestore" class="analysis-warnings-restore" aria-controls="analysisWarnings" title="show the hidden alerts again" hidden></button>
+        {% if off_rule_statuses %}<a href="{% url 'profile' %}" class="rules-off-note" title="you turned these rule statuses off in your profile">rules off: {{ off_rule_statuses }}</a>{% endif %}
     </div>
     <div class="analyzer-toolbar analyzer-toolbar-right">
         <div class="bulk-insert-controls" aria-label="bulk insert by status">

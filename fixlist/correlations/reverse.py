@@ -48,7 +48,7 @@ def _frst_line_facts(frst, texts):
     return {text: (numbers.get(text, 0), statuses.get(text, '')) for text in wanted}
 
 
-def reverse_correlations(uploaded_log, user=None, compute=False):
+def reverse_correlations(uploaded_log, user=None, compute=False, hidden_statuses=''):
     """{scope, name, fresh, missing, lines: {line no: [entry]}, texts: {line
     no: stripped text}} for a log that is not an FRST / Addition log: the lines
     of its related FRST / Addition logs (related_upload_ids) whose
@@ -60,7 +60,8 @@ def reverse_correlations(uploaded_log, user=None, compute=False):
     (the endpoint). Each entry: kind 'reverse', the FRST log's
     upload_id / log_type, its line_no and text, its rule status
     (`line_status`), `what` this log says there, and the forward entry's
-    match, in_folder and system. Never raises."""
+    match, in_folder and system. A rule status in `hidden_statuses` (turned
+    off by the viewer) is left empty. Never raises."""
     answer = _empty_answer()
     try:
         if uploaded_log.log_type in UploadedLog.ANALYZED_LOG_TYPES:
@@ -102,8 +103,9 @@ def reverse_correlations(uploaded_log, user=None, compute=False):
             facts = _frst_line_facts(frst, hits)
             for text, entries in hits.items():
                 frst_no, status = facts.get(text, (0, ''))
-                if hide_verdicts:
-                    # Another rule set's verdict; a helper training with their own rules gets none.
+                if hide_verdicts or status in hidden_statuses:
+                    # Another rule set's verdict; a helper training with their own rules gets
+                    # none, nor one of a status the viewer turned off.
                     status = ''
                 for entry in entries:
                     no = str(entry['line_no'])

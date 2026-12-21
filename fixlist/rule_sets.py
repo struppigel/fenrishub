@@ -11,12 +11,21 @@ Resolution rules:
   - For a viewer/owner: their `UserProfile.rule_set_mode` decides.
   - For an upload: the recipient_user's mode decides; unassigned uploads are
     'shared'.
+
+A helper can turn off rule statuses for themselves (UserProfile.off_rule_statuses,
+for training). What they are shown then has a key of its own, the viewer key:
+'<rule set key>|off=<codes>', e.g. 'shared|off=B!'. Only pages that show an
+analysis to that helper use it. Rules, conflicts, rule usage, counts and
+statistics always go by the plain key, so nobody else is affected.
 """
 
 from django.db.models import Q
 
+from .status_types import STATUS_PRECEDENCE
+
 SHARED_RULE_SET_KEY = 'shared'
 PRIVATE_PREFIX = 'private:'
+OFF_MARK = '|off='
 
 
 def shared_rule_owners_q() -> Q:
@@ -41,13 +50,73 @@ def resolve_effective_rule_set_key(uploaded_log) -> str:
     return resolve_user_rule_set_key(uploaded_log.recipient_user)
 
 
+def normalize_off_statuses(codes) -> str:
+    """`codes` as stored in UserProfile.off_rule_statuses: known ones only, each
+    once, in precedence order. Unknown (?) is no rule verdict to turn off."""
+    return ''.join(code for code in STATUS_PRECEDENCE if code != '?' and code in codes)
+
+
+def off_statuses(user) -> str:
+    """The rule statuses `user` turned off for themselves ('' for guests)."""
+    if user is None or not getattr(user, 'is_authenticated', False):
+        return ''
+    return normalize_off_statuses(getattr(getattr(user, 'fenris_profile', None), 'off_rule_statuses', ''))
+
+
+def with_off_statuses(key: str, user) -> str:
+    """The viewer key of `user` for the rule set `key`: `key` itself unless
+    they turned statuses off."""
+    codes = off_statuses(user)
+    return f'{key}{OFF_MARK}{codes}' if codes else key
+
+
+def resolve_viewer_rule_set_key(user) -> str:
+    """The key of what `user` is shown: their rule set without the statuses they turned off."""
+    return with_off_statuses(resolve_user_rule_set_key(user), user)
+
+
+def split_viewer_key(key: str):
+    """(rule set key, turned off statuses as a frozenset) of a viewer key."""
+    base, _mark, codes = (key or '').partition(OFF_MARK)
+    return base, frozenset(codes)
+
+
+def drop_off_status_analyses(codes: str, leaving_user=None) -> None:
+    """Delete the cached analyses without the statuses `codes`, unless a
+    helper (other than `leaving_user`) still has exactly these turned off."""
+    from .models import UploadedLogAnalysis, UserProfile
+
+    if not codes:
+        return
+    users = UserProfile.objects.filter(off_rule_statuses=codes)
+    if leaving_user is not None:
+        users = users.exclude(user=leaving_user)
+    if not users.exists():
+        UploadedLogAnalysis.objects.filter(rule_set_key__endswith=f'{OFF_MARK}{codes}').delete()
+
+
+def on_off_statuses_changed(old_codes: str) -> None:
+    """After a helper changed which statuses they turned off: clear up the
+    analyses of the old choice, off the request thread."""
+    if not old_codes:
+        return
+    from django.conf import settings
+    from . import background
+    if getattr(settings, 'TESTING', False):
+        drop_off_status_analyses(old_codes)
+        return
+    background.start(drop_off_status_analyses, old_codes, name='drop-off-status-analyses')
+
+
 def rule_set_label(key: str) -> str:
     """'shared' or 'private': how a rule set key is named to users and API clients."""
-    return 'shared' if key == SHARED_RULE_SET_KEY else 'private'
+    return 'shared' if split_viewer_key(key)[0] == SHARED_RULE_SET_KEY else 'private'
 
 
 def parse_rule_set_key(key: str):
-    """Parse a key string into (scope, user_id). Unknown shapes fall back to shared."""
+    """Parse a key string into (scope, user_id), a viewer key by its rule set.
+    Unknown shapes fall back to shared."""
+    key = split_viewer_key(key)[0]
     if not key or key == SHARED_RULE_SET_KEY:
         return (SHARED_RULE_SET_KEY, None)
     if key.startswith(PRIVATE_PREFIX):

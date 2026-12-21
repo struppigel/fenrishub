@@ -20,8 +20,11 @@ from ..fix_message import (
     ensure_fix_message_speech,
 )
 from ..models import UserProfile
-from ..rule_sets import on_user_rule_set_mode_changed
+from ..rule_sets import normalize_off_statuses, on_off_statuses_changed, on_user_rule_set_mode_changed
+from ..status_types import STATUS_TYPES, VALID_STATUSES
+from .api_tokens import tokens_context
 from .guest import guest_or_login_required
+from .snippets import fill_snippet_tokens, refresh_snippet_tokens, starter_snippet_choices
 
 
 DEFAULT_ANALYZER_FIXLIST_TEMPLATE = """Start::
@@ -33,12 +36,11 @@ End::"""
 
 
 def effective_analyzer_fixlist_template(user):
-    """The user's log analyzer fixlist starter, or the default when they have none."""
+    """The user's log analyzer fixlist starter, or the default when they have none,
+    its {SNIPPET:...} placeholders replaced by the snippets' current contents."""
     profile = getattr(user, 'fenris_profile', None)
-    return (
-        (profile.analyzer_fixlist_template if profile else '').strip()
-        or DEFAULT_ANALYZER_FIXLIST_TEMPLATE
-    )
+    template = (profile.analyzer_fixlist_template if profile else '').strip()
+    return fill_snippet_tokens(template, user) if template else DEFAULT_ANALYZER_FIXLIST_TEMPLATE
 
 
 @require_http_methods(["GET", "POST"])
@@ -82,15 +84,18 @@ def change_password_view(request):
 @login_required
 @require_http_methods(["GET", "POST"])
 def profile_view(request):
-    profile, _ = UserProfile.objects.get_or_create(user=request.user)
-
     if request.method == 'POST':
+        profile, _ = UserProfile.objects.get_or_create(user=request.user)
         # The profile edits the flagged FRST fix speech, the same entry the
         # speeches page lists. Empty means the default, as it always did.
         ensure_fix_message_speech(request.user, request.POST.get('frst_fix_message', ''))
         profile.word_wrap = 'word_wrap' in request.POST
         profile.uploads_all_channels_default = 'uploads_all_channels_default' in request.POST
         profile.analyzer_fixlist_template = request.POST.get('analyzer_fixlist_template', '')
+        merge_first = request.POST.get('merge_first_log_type')
+        if merge_first not in dict(UserProfile.MERGE_FIRST_CHOICES):
+            merge_first = UserProfile.MERGE_FIRST_DEFAULT
+        profile.merge_first_log_type = merge_first
         old_rule_set_mode = profile.rule_set_mode
         new_rule_set_mode = request.POST.get('rule_set_mode', UserProfile.RULE_SET_MODE_SHARED)
         if new_rule_set_mode not in dict(UserProfile.RULE_SET_MODE_CHOICES):
@@ -99,32 +104,69 @@ def profile_view(request):
             # Locked by a superuser (training): the helper cannot leave it.
             new_rule_set_mode = UserProfile.RULE_SET_MODE_PRIVATE
         profile.rule_set_mode = new_rule_set_mode
+        old_off_statuses = profile.off_rule_statuses
+        # Unticked boxes are not sent: without the marker the form did not have them.
+        if 'rule_statuses_shown' in request.POST:
+            on_statuses = request.POST.getlist('rule_statuses')
+            profile.off_rule_statuses = normalize_off_statuses(VALID_STATUSES.difference(on_statuses))
         profile.save(update_fields=[
             'word_wrap', 'uploads_all_channels_default', 'analyzer_fixlist_template', 'rule_set_mode',
+            'merge_first_log_type', 'off_rule_statuses',
         ])
+        if old_off_statuses != profile.off_rule_statuses:
+            on_off_statuses_changed(old_off_statuses)
         if old_rule_set_mode != new_rule_set_mode:
             on_user_rule_set_mode_changed(request.user, old_rule_set_mode, new_rule_set_mode)
         messages.success(request, 'Profile settings updated successfully.')
+        _text, missing = refresh_snippet_tokens(profile.analyzer_fixlist_template, request.user)
+        if missing:
+            messages.warning(request, f'No such snippet in the fixlist starter: {", ".join(missing)}')
         return redirect('profile')
 
-    effective_frst_fix_message = effective_fix_message(request.user)
-    effective_analyzer_fixlist_template = (profile.analyzer_fixlist_template or '').strip() or DEFAULT_ANALYZER_FIXLIST_TEMPLATE
+    return render_profile(request)
 
-    return render(
+
+def render_profile(request, *, open_tab='', **token_state):
+    """The profile page, on `open_tab` (else the one last used). `token_state`
+    is passed on to tokens_context (a token just created, an error)."""
+    profile, _ = UserProfile.objects.get_or_create(user=request.user)
+    effective_frst_fix_message = effective_fix_message(request.user)
+    # The editor shows the starter with its snippet placeholders, not their contents.
+    starter = (profile.analyzer_fixlist_template or '').strip() or DEFAULT_ANALYZER_FIXLIST_TEMPLATE
+    starter, _missing = refresh_snippet_tokens(starter, request.user)
+
+    response = render(
         request,
         'profile.html',
         {
+            **tokens_context(request, **token_state),
+            'open_tab': open_tab,
             'frst_fix_message': effective_frst_fix_message,
             'default_frst_fix_message': DEFAULT_FRST_FIX_MESSAGE_TEMPLATE,
-            'analyzer_fixlist_template': effective_analyzer_fixlist_template,
+            'analyzer_fixlist_template': starter,
+            'starter_snippets': starter_snippet_choices(request.user),
             'default_analyzer_fixlist_template': DEFAULT_ANALYZER_FIXLIST_TEMPLATE,
             'profile_word_wrap': profile.word_wrap,
             'profile_uploads_all_channels_default': profile.uploads_all_channels_default,
             'profile_rule_set_mode': profile.rule_set_mode,
             'profile_rule_set_forced': profile.force_private_rule_set,
             'rule_set_mode_choices': UserProfile.RULE_SET_MODE_CHOICES,
+            'rule_status_choices': [
+                {
+                    'code': status.code, 'label': status.short_label, 'css_class': status.css_class,
+                    'on': status.code not in profile.off_rule_statuses,
+                }
+                for status in STATUS_TYPES if status.code != '?'
+            ],
+            'profile_merge_first_log_type': profile.merge_first_log_type,
+            'merge_first_choices': UserProfile.MERGE_FIRST_CHOICES,
+            'default_merge_first_log_type': UserProfile.MERGE_FIRST_DEFAULT,
         },
     )
+    if open_tab == 'tokens':
+        # A token just created is on the page, once.
+        response['Cache-Control'] = 'no-store'
+    return response
 
 
 @require_http_methods(["POST"])

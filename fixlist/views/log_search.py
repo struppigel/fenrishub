@@ -27,8 +27,8 @@ from ..analyzer import evaluate_regex_pattern
 from ..fact_service import facts_found_by_upload, logs_with_facts, parse_fact_ids, unanalyzed_filter
 from ..models import ClassificationRule, Fact, UploadedLog
 from ..rule_sets import (
-    SHARED_RULE_SET_KEY, home_rule_set_key, is_restricted_key, is_rule_restricted, resolve_user_rule_set_key,
-    visible_uploads,
+    SHARED_RULE_SET_KEY, home_rule_set_key, is_restricted_key, is_rule_restricted, resolve_viewer_rule_set_key,
+    split_viewer_key, visible_uploads,
 )
 from ..rule_usage import first_decided_line, logs_deciding_rules
 from ..tagging import (
@@ -321,7 +321,9 @@ def _search_query_params(query, use_regex, case_sensitive, log_type, tag_ids=(),
 
 
 def _searched_analysis(uploaded_log, rule_set_key):
-    """The cached analysis a tag search reads for a log: the viewer's, else the shared one."""
+    """The cached analysis a tag search reads for a log: the viewer's rule set's
+    (with every status, as tagging._searched_rows), else the shared one."""
+    rule_set_key, _off_statuses = split_viewer_key(rule_set_key)
     payload = get_fresh_cached_analysis(uploaded_log, rule_set_key)
     # Never the shared analysis for a helper training with their own rules.
     if payload is None and rule_set_key != SHARED_RULE_SET_KEY and not is_restricted_key(rule_set_key):
@@ -337,7 +339,10 @@ def _first_tagged_hit(uploaded_log, tag_ids, rule_set_key):
     lines. None when only a whole-log rule or a warning carries the tag.
     """
     payload = _searched_analysis(uploaded_log, rule_set_key)
-    return _line_preview(uploaded_log.content, first_tagged_line(payload, tag_ids) if payload else None)
+    _base_key, off_statuses = split_viewer_key(rule_set_key)
+    return _line_preview(
+        uploaded_log.content, first_tagged_line(payload, tag_ids, off_statuses) if payload else None,
+    )
 
 
 def _rule_payloads(upload_pks, rules):
@@ -390,7 +395,7 @@ def available_log_types(user=None):
 def log_search_view(request):
     """Search the contents of every uploaded log and preview the first hit."""
     query, use_regex, case_sensitive, log_type, tag_ids, fact_ids, rule_ids = _read_search_params(request)
-    rule_set_key = resolve_user_rule_set_key(request.user)
+    rule_set_key = resolve_viewer_rule_set_key(request.user)
 
     log_ids, truncated, error, matcher, tag_unanalyzed_count = search_matching_log_ids(
         query, use_regex, SEARCH_MATCH_LIMIT, case_sensitive, log_type, tag_ids, rule_set_key, fact_ids, rule_ids,
@@ -487,7 +492,7 @@ def log_search_download_view(request):
     else:
         log_ids, _, error, _matcher, _unanalyzed = search_matching_log_ids(
             query, use_regex, ZIP_MATCH_LIMIT, case_sensitive, log_type,
-            tag_ids, resolve_user_rule_set_key(request.user), fact_ids, rule_ids, request.user,
+            tag_ids, resolve_viewer_rule_set_key(request.user), fact_ids, rule_ids, request.user,
         )
         logs = _logs_in_id_order(log_ids, with_content=True, user=request.user) if log_ids else []
 

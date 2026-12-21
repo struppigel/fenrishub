@@ -192,7 +192,8 @@
     <a href="{% url 'log_analyzer' %}?upload_id={{ uploaded_log.upload_id|urlencode }}"><button type="button">analyze</button></a>
     {% endif %}
     <button type="button" onclick="viewRawContent()">view raw</button>
-    {% if converted_response %}<button type="button" onclick="copyConvertedResponse(this)">copy parsed response</button>{% endif %}
+    {% if converted_response %}<button type="button" onclick="copyJsonText('convertedResponse', this)">copy parsed response</button>{% endif %}
+    {% if account_reply %}<button type="button" onclick="copyJsonText('accountReply', this)" title="copy the speech &quot;{{ account_reply.speech.name }}&quot;{% if account_reply.speech.owner_id != user.id %} of {{ account_reply.speech.owner.username }}{% endif %} with the account advice for the programs in this log">copy secure accounts</button>{% endif %}
     <button type="button" onclick="copyAllContent(this)">copy log text</button>
     <button type="button" onclick="downloadContent()">download</button>
     {% if not uploaded_log.recipient_user or uploaded_log.recipient_user == user %}
@@ -337,6 +338,7 @@
 </div>
 
 {% if converted_response %}{{ converted_response|json_script:"convertedResponse" }}{% endif %}
+{% if account_reply %}{{ account_reply.text|json_script:"accountReply" }}{% endif %}
 {% if centralbox %}{{ centralbox|json_script:"centralboxData" }}{% endif %}
 {% if correlations %}{{ correlations|json_script:"correlationData" }}{% endif %}
 {% if line_reasons %}{{ line_reasons|json_script:"lineReasonsData" }}{% endif %}
@@ -1996,8 +1998,9 @@ function copyAllContent(button) {
     Fenris.copyWithFeedback(getFullContent(), button);
 }
 
-function copyConvertedResponse(button) {
-    const el = document.getElementById('convertedResponse');
+// Copy a text the page carries as a json_script element.
+function copyJsonText(id, button) {
+    const el = document.getElementById(id);
     if (!el) return;
     Fenris.copyWithFeedback(JSON.parse(el.textContent), button);
 }

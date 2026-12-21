@@ -4,6 +4,9 @@ Fixlist snippet management views.
 Handles: creating, editing (full-page editor), deleting, and listing code snippets for reuse in fixlists.
 """
 
+import re
+
+from django.db.models import Q
 from django.shortcuts import render, redirect, get_object_or_404
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
@@ -18,6 +21,68 @@ from .library_items import (
     toggle_analyzer_selection, trigger_tag_ids_from_post,
 )
 from .utils import redirect_with_return_q, sanitize_return_q
+
+
+# A snippet in the fixlist starter (profile): "{SNIPPET:12:defender delete history}".
+# The id finds it; the name is only there to be read, so a rename breaks nothing.
+SNIPPET_TOKEN_RE = re.compile(r'\{SNIPPET:(\d{1,9})(?::[^{}\r\n]*)?\}')
+
+
+def snippet_token(snippet, user):
+    """The placeholder that stands for `snippet` in the user's fixlist starter."""
+    name = snippet.name if snippet.owner_id == user.pk else f'{snippet.name} ({snippet.owner.username})'
+    return '{SNIPPET:%d:%s}' % (snippet.pk, re.sub(r'[{}\r\n]', '', name))
+
+
+def _replace_snippet_tokens(text, user, value_of):
+    """`(text, missing)`: every snippet placeholder replaced by `value_of(snippet)`.
+    One whose snippet is gone or no longer shared stays and is listed in `missing`."""
+    ids = {int(pk) for pk in SNIPPET_TOKEN_RE.findall(text)}
+    if not ids:
+        return text, []
+    snippets = {
+        snippet.pk: snippet for snippet in FixlistSnippet.objects.filter(
+            Q(owner=user) | Q(is_shared=True), pk__in=ids,
+        ).select_related('owner')
+    }
+    missing = []
+
+    def replace(match):
+        snippet = snippets.get(int(match.group(1)))
+        if snippet is None:
+            missing.append(match.group(0))
+            return match.group(0)
+        return value_of(snippet)
+
+    return SNIPPET_TOKEN_RE.sub(replace, text), missing
+
+
+def fill_snippet_tokens(text, user):
+    """`text` with each snippet placeholder replaced by the snippet's current content."""
+    return _replace_snippet_tokens(
+        text, user, lambda snippet: snippet.content.replace('\r\n', '\n').rstrip(),
+    )[0]
+
+
+def refresh_snippet_tokens(text, user):
+    """`(text, missing)`: the placeholders kept, with the snippets' current names."""
+    return _replace_snippet_tokens(text, user, lambda snippet: snippet_token(snippet, user))
+
+
+def starter_snippet_choices(user):
+    """The profile's snippet picker: `{'category', 'label', 'token'}` for the user's own
+    snippets and the shared ones they selected for the analyzer, by category and name."""
+    snippets = FixlistSnippet.objects.filter(
+        Q(owner=user) | Q(analyzer_users=user, is_shared=True),
+    ).select_related('owner').distinct().order_by('category', 'name', 'pk')
+    return [
+        {
+            'category': snippet.category,
+            'label': snippet.name if snippet.owner_id == user.pk else f'{snippet.name} ({snippet.owner.username})',
+            'token': snippet_token(snippet, user),
+        }
+        for snippet in snippets
+    ]
 
 
 def analyzer_snippets_for(user):

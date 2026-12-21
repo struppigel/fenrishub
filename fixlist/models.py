@@ -20,7 +20,8 @@ from django.utils import timezone
 from .forum_names import name_key, name_q
 from .machine_signals import RAN_BY_WORDS
 from .log_types import (
-    DEFAULT_RULE_LOG_TYPES, default_rule_log_types, is_analyzed_log_type, rule_applies_to, scope_label, scope_payload,
+    DEFAULT_RULE_LOG_TYPES, LOG_TYPE_ADDITION, LOG_TYPE_FRST, default_rule_log_types, is_analyzed_log_type,
+    rule_applies_to, scope_label, scope_payload,
 )
 from .status_types import STATUS_CHOICES as _STATUS_CHOICES, STATUS_CSS_CLASS
 
@@ -162,6 +163,11 @@ class UserProfile(models.Model):
         (RULE_SET_MODE_SHARED, 'Shared'),
         (RULE_SET_MODE_PRIVATE, 'Private'),
     ]
+    MERGE_FIRST_CHOICES = [
+        (LOG_TYPE_ADDITION, 'Addition first'),
+        (LOG_TYPE_FRST, 'FRST first'),
+    ]
+    MERGE_FIRST_DEFAULT = LOG_TYPE_ADDITION
 
     user = models.OneToOneField(User, on_delete=models.CASCADE, related_name='fenris_profile')
     frst_fix_message = models.TextField(blank=True, default='')
@@ -175,6 +181,16 @@ class UserProfile(models.Model):
     )
     # Uploads / trash lists open on "all channels" instead of "my channel".
     uploads_all_channels_default = models.BooleanField(default=False)
+    # Which of FRST and Addition goes first when the helper merges logs
+    # (upload_utils.order_logs_for_merge).
+    merge_first_log_type = models.CharField(
+        max_length=16,
+        choices=MERGE_FIRST_CHOICES,
+        default=MERGE_FIRST_DEFAULT,
+    )
+    # Statuses whose rules the helper does not see applied, e.g. 'B!', to train
+    # without them. Only what they are shown (rule_sets, "viewer key").
+    off_rule_statuses = models.CharField(max_length=16, blank=True, default='')
     # Set by a superuser in the admin only: the helper trains with their own
     # rules. Their mode is locked to private and they see no other rules or
     # verdicts of other rule sets (rule_sets.is_rule_restricted).
@@ -1544,29 +1560,35 @@ class UploadedLog(AnalysisCountsBase):
     def shows_status_counts(self) -> bool:
         return self.log_type in self.STATUS_CHIP_LOG_TYPES
 
-    def known_percent(self) -> int:
-        """The share of lines a rule classified (every status but ?), rounded
-        like the chips' {% widthratio %}; 0 without lines."""
+    def status_counts(self, off_statuses='') -> dict:
+        """{status code: line count} from the stored counts. For a helper who
+        turned `off_statuses` off, those are left out and count as unknown."""
+        counts = {code: getattr(self, field_name) or 0 for code, field_name in self.ANALYSIS_STATUS_FIELD_MAP.items()}
+        for code in off_statuses:
+            counts['?'] += counts.pop(code, 0)
+        return counts
+
+    def known_percent(self, off_statuses='') -> int:
+        """The share of lines a rule classified (every status but ?); 0 without lines."""
         total = self.total_line_count or 0
         if total <= 0:
             return 0
-        known = sum(getattr(self, field_name) or 0 for code, field_name in self.ANALYSIS_STATUS_FIELD_MAP.items()
-                    if code != '?')
+        known = sum(count for code, count in self.status_counts(off_statuses).items() if code != '?')
         return int(round(known * 100 / total))
 
-    def status_count_stats(self) -> list:
+    def status_count_stats(self, off_statuses='') -> list:
         """The status chips (upload_stat_chips.html) as log page Stats: a count
-        per status, grey when 0, then the % known."""
+        per status, grey when 0, then the % known. `off_statuses` as in status_counts."""
         from .log_highlighting import Stat
-        stats = []
-        for code, field_name in self.ANALYSIS_STATUS_FIELD_MAP.items():
-            count = getattr(self, field_name) or 0
-            stats.append(Stat(code, str(count), self._STATUS_CHIP_SEVERITY[code] if count else 'j'))
-        stats.append(Stat('known', f'{self.known_percent()}%', ''))
+        stats = [
+            Stat(code, str(count), self._STATUS_CHIP_SEVERITY[code] if count else 'j')
+            for code, count in self.status_counts(off_statuses).items()
+        ]
+        stats.append(Stat('known', f'{self.known_percent(off_statuses)}%', ''))
         return stats
 
     def recalculate_analysis_stats(self):
-        from .rule_sets import SHARED_RULE_SET_KEY, resolve_effective_rule_set_key
+        from .rule_sets import OFF_MARK, SHARED_RULE_SET_KEY, resolve_effective_rule_set_key
 
         effective_key = resolve_effective_rule_set_key(self)
         shared_payload = None
@@ -1638,6 +1660,9 @@ class UploadedLog(AnalysisCountsBase):
             )
         if shared_payload is None and effective_payload is None:
             UploadedLogAnalysis.objects.filter(upload=self).delete()
+        else:
+            # Outdated now; made anew when a helper with statuses turned off opens the log.
+            UploadedLogAnalysis.objects.filter(upload=self, rule_set_key__contains=OFF_MARK).delete()
 
         update_uploaded_log_stat_snapshot(self, shared_payload, shared_line_tags)
 
@@ -2849,7 +2874,12 @@ def _drop_rule_set_caches_on_user_delete(sender, instance, **kwargs):
     """
     from .analyzer import invalidate_rule_buckets_cache
     invalidate_rule_buckets_cache(None)
-    UploadedLogAnalysis.objects.filter(rule_set_key=f'private:{instance.id}').delete()
+    from .rule_sets import OFF_MARK, drop_off_status_analyses, off_statuses
+    private_key = f'private:{instance.id}'
+    UploadedLogAnalysis.objects.filter(
+        Q(rule_set_key=private_key) | Q(rule_set_key__startswith=f'{private_key}{OFF_MARK}'),
+    ).delete()
+    drop_off_status_analyses(off_statuses(instance), leaving_user=instance)
 
 
 @receiver(post_save, sender=User)

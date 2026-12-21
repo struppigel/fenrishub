@@ -1,5 +1,6 @@
 """
-Personal API tokens for the read-only /api/v1/ endpoints.
+Personal API tokens for the read-only /api/v1/ endpoints: the "api tokens" tab
+of the profile page.
 
 Any logged-in helper can mint tokens for their own LLM client. The raw token is
 rendered once, directly in the response to the create POST: never through
@@ -13,7 +14,7 @@ from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.core.exceptions import ValidationError
 from django.db.models import Sum
-from django.shortcuts import redirect, render
+from django.shortcuts import redirect
 from django.utils import timezone
 from django.views.decorators.http import require_http_methods
 
@@ -32,29 +33,31 @@ def _user_usage(user):
     }
 
 
-def _render_tokens_page(request, *, new_token_raw='', new_token=None, error=''):
+def tokens_context(request, *, new_token_raw='', new_token=None, error=''):
+    """What the profile page's "api tokens" tab shows."""
     tokens = list(ApiToken.objects.filter(user=request.user).select_related('revoked_by')[:50])
-    response = render(
-        request,
-        'api_tokens.html',
-        {
-            'tokens': tokens,
-            'active_count': sum(1 for token in tokens if token.is_active),
-            'max_active': ApiToken.MAX_ACTIVE_PER_USER,
-            'expiry_choices': ApiToken.EXPIRY_DAY_CHOICES,
-            'default_expiry': ApiToken.DEFAULT_EXPIRY_DAYS,
-            'new_token_raw': new_token_raw,
-            'new_token': new_token,
-            'error': error,
-            'usage': _user_usage(request.user),
-            'limits': api_limits(),
-            'api_enabled': SiteConfig.api_is_enabled(),
-            'rules_restricted': is_rule_restricted(request.user),
-            'api_base_url': request.build_absolute_uri('/api/v1/'),
-        },
-    )
-    response['Cache-Control'] = 'no-store'
-    return response
+    return {
+        'tokens': tokens,
+        'active_count': sum(1 for token in tokens if token.is_active),
+        'max_active': ApiToken.MAX_ACTIVE_PER_USER,
+        'expiry_choices': ApiToken.EXPIRY_DAY_CHOICES,
+        'default_expiry': ApiToken.DEFAULT_EXPIRY_DAYS,
+        'new_token_raw': new_token_raw,
+        'new_token': new_token,
+        'error': error,
+        'usage': _user_usage(request.user),
+        'limits': api_limits(),
+        'api_enabled': SiteConfig.api_is_enabled(),
+        'rules_restricted': is_rule_restricted(request.user),
+        'api_base_url': request.build_absolute_uri('/api/v1/'),
+    }
+
+
+def _render_tokens_page(request, **state):
+    """The profile page open on the tokens tab."""
+    from .auth import render_profile  # auth imports this module
+
+    return render_profile(request, open_tab='tokens', **state)
 
 
 @deny_guests

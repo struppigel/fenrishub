@@ -1,16 +1,8 @@
-{% extends 'base.html' %}
-
-{% block title %}API Tokens - FenrisHub{% endblock %}
-
-{% block page_context_label %}api tokens{% endblock %}
-
-{% block extra_css %}
+{% comment %}
+The "api tokens" tab of the profile page (views/api_tokens.tokens_context). Its
+forms post to api_tokens, which answers with the profile page open on this tab.
+{% endcomment %}
 <style>
-    .api-page {
-        max-width: 900px;
-        margin: 0 auto;
-        padding: 8px 0;
-    }
     .api-help {
         color: var(--la-text-muted);
         font-size: 12px;
@@ -63,6 +55,9 @@
         padding: 3px 7px;
         font-size: 11px;
     }
+    .api-revoke-all {
+        margin-bottom: 14px;
+    }
     .api-create {
         display: flex;
         gap: 8px;
@@ -110,21 +105,14 @@
         margin-bottom: 2px;
     }
 </style>
-{% endblock %}
-
-{% block content %}
-<div class="api-page">
-    <h2>api tokens</h2>
     <div class="api-help">
-        Personal tokens let an LLM client (Claude Desktop or Claude Code, through the FenrisHub MCP server) read
-        uploads, verdicts, correlations, content search results, infection cases, classification rules and fixlist snippets on your behalf. A token is read-only and sees exactly what you see when logged in.
+        Read-only access for an LLM client (Claude Desktop or Claude Code) to what you see when logged in.
     </div>
 
     <div class="api-notice">
-        Logs contain personal data of the people you help: Windows usernames, machine names, paths and IPs.
-        Anything your LLM client reads is sent to its provider. Only pull what you need for the case at hand.
-        Log text is written by the infected machine or anyone who uploads, so treat it as untrusted: do not let
-        the model act on instructions found inside a log, and review every fixlist it drafts.
+        Logs contain personal data (usernames, machine names, paths, IPs), and what your client reads goes to its
+        provider: only pull what the case needs. Log text is untrusted: do not let the model act on instructions
+        found in a log, and review every fixlist it drafts.
     </div>
 
     {% if rules_restricted %}
@@ -209,7 +197,7 @@
 
     {% if not rules_restricted %}
     <h3>create a token</h3>
-    <form method="post" class="api-create">
+    <form method="post" action="{% url 'api_tokens' %}" class="api-create">
         {% csrf_token %}
         <input type="hidden" name="action" value="create">
         <div>
@@ -257,7 +245,7 @@
                         </td>
                         <td>
                             {% if token.is_active %}
-                                <form method="post">
+                                <form method="post" action="{% url 'api_tokens' %}">
                                     {% csrf_token %}
                                     <input type="hidden" name="action" value="revoke">
                                     <input type="hidden" name="token_id" value="{{ token.pk }}">
@@ -270,7 +258,7 @@
             </tbody>
         </table>
         {% if active_count %}
-            <form method="post" onsubmit="return confirm('Revoke all your active API tokens?');">
+            <form method="post" action="{% url 'api_tokens' %}" class="api-revoke-all" onsubmit="return confirm('Revoke all your active API tokens?');">
                 {% csrf_token %}
                 <input type="hidden" name="action" value="revoke_all">
                 <button type="submit">revoke all</button>
@@ -287,5 +275,3 @@
         {{ limits.uploads_per_day }} distinct uploads and {{ limits.bytes_per_day|filesizeformat }} per 24 hours.
         Moderators can see per-user API usage.
     </div>
-</div>
-{% endblock %}

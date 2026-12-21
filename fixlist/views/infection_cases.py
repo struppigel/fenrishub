@@ -23,7 +23,7 @@ from ..models import (
     UploadedLog,
 )
 from ..permissions import user_can_delete_uploaded_log
-from ..rule_sets import can_see_upload, is_rule_restricted, resolve_user_rule_set_key, visible_uploads
+from ..rule_sets import can_see_upload, is_rule_restricted, resolve_viewer_rule_set_key, visible_uploads
 from ..tagging import found_tags_by_upload, tags_for_listing
 from ..upload_utils import execute_merge
 from .upload_actions import run_merge_flow
@@ -34,6 +34,7 @@ from .utils import (
     collect_selected_ids,
     flash_validation_errors,
     get_action_scoped_uploads,
+    merge_first_log_type,
 )
 
 
@@ -328,6 +329,7 @@ def _execute_case_merge(case, ordered_logs, forum_username, user):
         ordered_logs=ordered_logs,
         forum_username=forum_username,
         recipient_user=case.owner,
+        first_log_type=merge_first_log_type(user),
         created_by=user,
     )
     InfectionCaseLog.objects.get_or_create(
@@ -732,7 +734,7 @@ def view_infection_case(request, case_id):
     timeline_items = _build_case_timeline(infection_case, request.user)
     # The tags found in each linked log, under the viewer's rule set like the uploads list.
     case_logs = [item['uploaded_log'] for item in timeline_items if item['item_type'] == 'log']
-    tags_by_upload = found_tags_by_upload([log.pk for log in case_logs], resolve_user_rule_set_key(request.user))
+    tags_by_upload = found_tags_by_upload([log.pk for log in case_logs], resolve_viewer_rule_set_key(request.user))
     for uploaded_log in case_logs:
         uploaded_log.rule_tags = tags_for_listing(tags_by_upload.get(uploaded_log.pk, []))
 

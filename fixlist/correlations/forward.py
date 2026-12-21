@@ -22,7 +22,7 @@ from ..analyzer import ANALYSIS_PAYLOAD_FORMAT
 from ..correlation_keys import MATCH_HOST, MATCH_PATH, is_path_key, line_keys
 from ..log_types import LOG_TYPE_FRST_AND_ADDITION
 from ..machine_signals import SYSTEM_DIFFERENT
-from ..rule_sets import is_rule_restricted
+from ..rule_sets import OFF_MARK, is_rule_restricted
 from ..models import (
     CorrelationCache, HashAlias, HashVerdict, UploadedLog, UploadedLogAnalysis, UploadedLogFileHash,
     UploadedLogMachineSignal, sync_stat_correlated_hashes,
@@ -58,7 +58,10 @@ def _fresh_payload(uploaded_log):
         preferred = resolve_effective_rule_set_key(uploaded_log)
     except Exception:
         preferred = None
-    fresh = UploadedLogAnalysis.objects.filter(upload=uploaded_log, source_content_hash=uploaded_log.content_hash)
+    # Never one made for a helper who turned rule statuses off: correlations are shared.
+    fresh = UploadedLogAnalysis.objects.filter(
+        upload=uploaded_log, source_content_hash=uploaded_log.content_hash,
+    ).exclude(rule_set_key__contains=OFF_MARK)
     # The keys first: only the payload used is fetched and decoded.
     keys = sorted(fresh.values_list('rule_set_key', flat=True), key=lambda key: (key != preferred, key))
     for key in keys:
@@ -97,7 +100,9 @@ def _signature(uploaded_log, upload_ids, scope, name):
     ).aggregate(n=Count('pk'), latest=Max('pk'))
     # The upload's own analyses: their rule verdicts pick the timing anchors.
     # A re-analysis rewrites the row (updated_at); tag updates do not.
-    analyses = UploadedLogAnalysis.objects.filter(upload=uploaded_log).aggregate(
+    analyses = UploadedLogAnalysis.objects.filter(upload=uploaded_log).exclude(
+        rule_set_key__contains=OFF_MARK,
+    ).aggregate(
         n=Count('pk'), latest=Max('updated_at'),
     )
     raw = json.dumps([

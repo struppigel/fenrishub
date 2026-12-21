@@ -6,12 +6,17 @@ prose blocks inserted into the analyzer's response panel. The list, selection an
 validation code is shared with fixlist snippets (views/library_items.py).
 """
 
+from urllib.parse import quote
+
+from django.db.models import Q
 from django.shortcuts import render, redirect, get_object_or_404
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.views.decorators.http import require_http_methods
 from django.http import JsonResponse
+from django.urls import reverse
 
+from ..account_advice import ACCOUNT_ADVICE_TOKEN, account_advice_for, fill_account_advice
 from ..models import Speech
 from ..tagging import serialize_tag
 from ..validators import PayloadValidator
@@ -19,6 +24,76 @@ from .library_items import (
     analyzer_items_for, library_list_context, library_validation_error, serialize_for_analyzer,
     shared_tag_items_for, toggle_analyzer_selection, trigger_tag_ids_from_post,
 )
+
+
+def speech_placeholders(request):
+    """Values for the speech placeholders the server can resolve without a log.
+
+    {USERNAME}, the *_PREFILLED links and {COUNTER} depend on the reply being
+    written (forum user, step numbering), so an API client resolves those itself,
+    as the log analyzer does in applySpeechPlaceholders(). {FIXLISTLINK} and
+    {FRSTPATH} have no value until a fixlist exists; they are filled when the
+    fixlist carrying the response is saved, so a client leaves them as they are.
+    """
+    return {
+        '{HELPERNAME}': request.user.username,
+        '{UPLOADLINK_HELPER}': request.build_absolute_uri(
+            reverse('upload_log_for_helper', args=[request.user.username])
+        ),
+        '{UPLOADLINK_GENERAL}': request.build_absolute_uri(reverse('upload_log')),
+    }
+
+
+def fill_speech(request, text, forum_username):
+    """`text` with the speech placeholders filled for a log of `forum_username`:
+    applySpeechPlaceholders (shared.js) for a page without the analyzer, all but
+    {ACCOUNT_ADVICE}. A token without a value stays in the text."""
+    first, *rest = text.split('{COUNTER}')
+    text = first + ''.join(f'{number}{part}' for number, part in enumerate(rest, start=1))
+    values = speech_placeholders(request)
+    if forum_username:
+        # Encoded like encodeURIComponent.
+        query = '?u=' + quote(forum_username, safe="!~*'()")
+        values['{USERNAME}'] = forum_username
+        values['{UPLOADLINK_HELPER_PREFILLED}'] = values['{UPLOADLINK_HELPER}'] + query
+        values['{UPLOADLINK_GENERAL_PREFILLED}'] = values['{UPLOADLINK_GENERAL}'] + query
+    for token, value in values.items():
+        text = text.replace(token, value)
+    return text
+
+
+def account_speech_for(user):
+    """The user's "secure your accounts" speech, or None: one with
+    {ACCOUNT_ADVICE} in it. Their own first, then another helper's they selected
+    for the analyzer, then any shared one; among those the selected, then by name."""
+    speeches = Speech.objects.filter(
+        Q(owner=user) | Q(is_shared=True) | Q(analyzer_users=user),
+        content__contains=ACCOUNT_ADVICE_TOKEN, is_fix_message=False,
+    ).select_related('owner').distinct()
+    selected = set(user.analyzer_speeches.values_list('pk', flat=True))
+    return min(
+        speeches,
+        key=lambda speech: (speech.owner_id != user.pk, speech.pk not in selected, speech.name.casefold(), speech.pk),
+        default=None,
+    )
+
+
+def account_reply_for(request, uploaded_log, lines):
+    """`{'text', 'speech'}` for the log page's "copy secure accounts" button: the
+    helper's account speech filled for this log. None without such a speech or for
+    a log type without account advice. `lines()` gives the log's analyzed lines."""
+    speech = account_speech_for(request.user)
+    if speech is None:
+        return None
+    advice = account_advice_for({'log_type': uploaded_log.log_type, 'lines': lines()})
+    if advice is None:
+        return None
+    # The sections last, so they are never scanned for other tokens.
+    # A speech saved from the web form has "\r\n" line breaks, the sections "\n".
+    content = speech.content.replace('\r\n', '\n')
+    text = fill_speech(request, content, uploaded_log.forum_username)
+    return {'text': fill_account_advice(text, advice['text']).strip(), 'speech': speech}
+
 
 def analyzer_speeches_for(user):
     """Serialized speeches the user selected for the analyzer, in picker order."""

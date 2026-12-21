@@ -20,9 +20,10 @@ from django.utils import timezone
 from urllib.parse import urlencode
 
 from .. import trash
+from ..analyzer import parsed_lines
 from ..fact_service import logs_with_facts, unanalyzed_filter
 from ..file_hashes import HASH_LOG_TYPES
-from ..log_types import LOG_TYPE_SPOR, is_analyzed_log_type
+from ..log_types import LOG_TYPE_FRST_AND_ADDITION, LOG_TYPE_SPOR, is_analyzed_log_type
 from ..forms import UploadedLogForm
 from ..forum_names import distinct_names_of, name_key, name_q, spelled_as
 from ..log_converters import convert_log_to_response
@@ -42,7 +43,8 @@ from ..permissions import (
     user_can_delete_uploaded_log, user_can_rename_uploaded_log, user_can_restore_uploaded_log,
 )
 from ..rule_sets import (
-    counts_visible_to, is_rule_restricted, resolve_effective_rule_set_key, resolve_user_rule_set_key, rule_set_label,
+    counts_visible_to, is_rule_restricted, off_statuses, resolve_effective_rule_set_key, resolve_user_rule_set_key,
+    resolve_viewer_rule_set_key, rule_set_label, with_off_statuses,
     visible_uploads,
 )
 from ..tagging import (
@@ -58,6 +60,7 @@ from .centralbox import (
     page_reverse_correlation_context,
 )
 from .guest import deny_guests
+from .speeches import account_reply_for
 from .upload_actions import (
     handle_delete_action, handle_assign_to_me_action, handle_unassign_to_general_action,
     handle_copy_to_me_action, handle_delete_selected_action, handle_merge_action,
@@ -405,7 +408,7 @@ def _build_uploads_listing_context(request, *, deleted: bool) -> dict:
         uploads = uploads.filter(name_q('forum_username', username_filter))
     if log_type_filter:
         uploads = uploads.filter(log_type=log_type_filter)
-    rule_set_key = resolve_user_rule_set_key(request.user)
+    rule_set_key = resolve_viewer_rule_set_key(request.user)
     tag_unanalyzed_count = 0
     tag = fact = None
     if search_query:
@@ -496,11 +499,19 @@ def _apply_rule_statuses(uploaded_log, highlight, viewer=None):
 
     A `viewer` training with their own rules (rule_sets.is_rule_restricted)
     sees their own rule set's verdicts on every log, and stat boxes counted
-    from that analysis, never the recipient's.
+    from that analysis, never the recipient's. A viewer who turned rule
+    statuses off sees an analysis without them, counted the same way.
+
+    Returns the analysis that was read, or None without a fresh one.
     """
     restricted = is_rule_restricted(viewer)
-    rule_set_key = resolve_user_rule_set_key(viewer) if restricted else resolve_effective_rule_set_key(uploaded_log)
-    label = rule_set_label(rule_set_key)
+    turned_off = off_statuses(viewer)
+    rule_set_key = with_off_statuses(
+        resolve_user_rule_set_key(viewer) if restricted else resolve_effective_rule_set_key(uploaded_log), viewer,
+    )
+    label = f'{rule_set_label(rule_set_key)} rules'
+    if turned_off:
+        label += f' without {" ".join(turned_off)}'
     payload = get_fresh_cached_analysis(uploaded_log, rule_set_key)
     if payload is not None:
         # Each line's tags, for its tooltip. No line-matching tags for a viewer
@@ -515,26 +526,46 @@ def _apply_rule_statuses(uploaded_log, highlight, viewer=None):
         schedule_cached_analysis_refresh(uploaded_log, rule_set_key)
     if uploaded_log.log_type not in UploadedLog.ANALYZED_LOG_TYPES:
         if len(highlight.summary) > summary_before:
-            rules_title = f'{label} rules'
-            highlight.summary_title = (
-                f'{highlight.summary_title} and {rules_title}' if highlight.summary_title else rules_title
-            )
-        return
+            highlight.summary_title = f'{highlight.summary_title} and {label}' if highlight.summary_title else label
+        return payload
     if applied:
-        highlight.summary_title = f'{label} rules'
+        highlight.summary_title = label
     else:
-        highlight.summary_title = f'{label} rules (analysis is being refreshed, reload in a moment)'
-    if restricted:
-        counts = UploadedLog.counts_from_summary(payload.get('summary')) if applied else {}
-        highlight.stats = [
-            Stat(code, str(counts.get(field_name, 0)), severity)
-            for code, field_name, severity in _FRST_STAT_FIELDS
-        ] + highlight.stats
-        return
+        highlight.summary_title = f'{label} (analysis is being refreshed, reload in a moment)'
+    if applied and (restricted or turned_off):
+        by_field = UploadedLog.counts_from_summary(payload.get('summary'))
+        counts = {code: by_field.get(field_name, 0) for code, field_name, _severity in _FRST_STAT_FIELDS}
+    elif restricted:
+        counts = {}
+    else:
+        counts = uploaded_log.status_counts(turned_off)
     highlight.stats = [
-        Stat(code, str(getattr(uploaded_log, field_name)), severity)
-        for code, field_name, severity in _FRST_STAT_FIELDS
+        Stat(code, str(counts.get(code, 0)), severity)
+        for code, _field_name, severity in _FRST_STAT_FIELDS if code not in turned_off
     ] + highlight.stats
+    return payload
+
+
+# A longer log without a stored analysis is not parsed for its account advice
+# while the page loads (real FRST&Addition logs are far below 1 MB, about 0.2 s).
+ACCOUNT_REPLY_PARSE_CHARS = 2_000_000
+
+
+def _account_reply(request, uploaded_log, analysis):
+    """account_reply_for a FRST&Addition log, from its stored `analysis` or, before
+    there is one (just merged), from the parsed text. None when there is nothing to copy."""
+    if uploaded_log.log_type != LOG_TYPE_FRST_AND_ADDITION:
+        return None
+    if analysis is None and len(uploaded_log.content) > ACCOUNT_REPLY_PARSE_CHARS:
+        return None
+    try:
+        return account_reply_for(
+            request, uploaded_log,
+            lambda: analysis.get('lines') if analysis is not None else parsed_lines(uploaded_log.content),
+        )
+    except Exception:
+        logger.exception('Building the account reply failed for %s', uploaded_log.upload_id)
+        return None
 
 
 @login_required
@@ -607,8 +638,9 @@ def view_uploaded_log(request, upload_id):
     # None for log types without a highlighter (FRST etc.), which keep the plain view.
     highlight = highlight_log(uploaded_log.log_type, uploaded_log.content)
     correlation_context = {}
+    analysis = None
     if highlight is not None and is_analyzed_log_type(uploaded_log.log_type):
-        _apply_rule_statuses(uploaded_log, highlight, request.user)
+        analysis = _apply_rule_statuses(uploaded_log, highlight, request.user)
     if highlight is not None and uploaded_log.log_type in UploadedLog.ANALYZED_LOG_TYPES:
         # What related logs say about the files of these lines (cached).
         correlation_context = page_correlation_context(uploaded_log, request.user, highlight)
@@ -633,7 +665,7 @@ def view_uploaded_log(request, upload_id):
             highlight.stats = fixlog_stats + highlight.stats
     elif uploaded_log.log_type == LOG_TYPE_SPOR and highlight is not None and counts_visible_to(uploaded_log, request.user):
         # Same numbers as the status chips in the uploads / cases lists.
-        highlight.stats = uploaded_log.status_count_stats() + highlight.stats
+        highlight.stats = uploaded_log.status_count_stats(off_statuses(request.user)) + highlight.stats
 
     # Stored centralbox verdicts for the log's SHA256s (database only; the page
     # asks for missing ones afterwards, so it never waits on centralbox).
@@ -660,7 +692,7 @@ def view_uploaded_log(request, upload_id):
 
     # The tags found in the log, as its uploads list row shows them (viewer's rule set).
     try:
-        found = found_tags_by_upload([uploaded_log.pk], resolve_user_rule_set_key(request.user))
+        found = found_tags_by_upload([uploaded_log.pk], resolve_viewer_rule_set_key(request.user))
         rule_tags = tags_for_listing(found.get(uploaded_log.pk, []))
     except Exception:
         logger.exception('Finding the tags failed for %s', upload_id)
@@ -669,6 +701,7 @@ def view_uploaded_log(request, upload_id):
     return render(request, 'view_uploaded_log.html', {
         'uploaded_log': uploaded_log,
         'converted_response': converted_response,
+        'account_reply': _account_reply(request, uploaded_log, analysis),
         'highlight': highlight,
         'highlighted_html': render_highlighted_html(highlight),
         'centralbox': centralbox_context,
@@ -809,7 +842,7 @@ def related_logs_fragment(request, upload_id):
     shown = logs + machine_logs
     other_system = 0
     if shown:
-        tags_by_upload = found_tags_by_upload([log.pk for log in shown], resolve_user_rule_set_key(request.user))
+        tags_by_upload = found_tags_by_upload([log.pk for log in shown], resolve_viewer_rule_set_key(request.user))
         verdicts = system_verdicts(uploaded_log, [log.pk for log in shown])
         # Names for the reasons of "other computer / profile" (never SIDs or disks).
         named = [pk for pk, (verdict, kind) in verdicts.items()

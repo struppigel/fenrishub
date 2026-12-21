@@ -15,6 +15,14 @@ def counts_visible_to(uploaded_log, user):
     return visible(uploaded_log, user)
 
 
+@register.filter
+def status_chips_for(uploaded_log, user):
+    """The log's status chips (UploadedLog.status_count_stats) as `user` sees
+    them: the statuses they turned off (rule_sets.off_statuses) count as unknown."""
+    from fixlist.rule_sets import off_statuses
+    return uploaded_log.status_count_stats(off_statuses(user))
+
+
 @register.filter(name='log_type_css_slug')
 def log_type_css_slug(name):
     """CSS class slug for a log_type name. Single source of truth shared with

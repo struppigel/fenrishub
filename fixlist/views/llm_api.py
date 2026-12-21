@@ -135,7 +135,7 @@ from .rules import (
     pasted_rule_test,
 )
 from .library_items import library_validation_error
-from .speeches import speeches_for_tags
+from .speeches import speech_placeholders, speeches_for_tags
 from .uploads import filter_uploads_by_text
 
 UPLOAD_ID_RE = re.compile(r'[A-Za-z0-9_.-]{1,64}')
@@ -1293,30 +1293,12 @@ def api_snippet(request, snippet_id):
     return _library_item_response(request, FixlistSnippet, snippet_id, 'snippet_id')
 
 
-def _speech_placeholders(request):
-    """Values for the speech placeholders the server can resolve.
-
-    {USERNAME}, the *_PREFILLED links and {COUNTER} depend on the reply being
-    written (forum user, step numbering), so the client resolves those itself,
-    as the log analyzer does in applySpeechPlaceholders(). {FIXLISTLINK} and
-    {FRSTPATH} have no value until a fixlist exists; they are filled when the
-    fixlist carrying the response is saved, so a client leaves them as they are.
-    """
-    return {
-        '{HELPERNAME}': request.user.username,
-        '{UPLOADLINK_HELPER}': request.build_absolute_uri(
-            reverse('upload_log_for_helper', args=[request.user.username])
-        ),
-        '{UPLOADLINK_GENERAL}': request.build_absolute_uri(reverse('upload_log')),
-    }
-
-
 @api_token_required('api_v1_speeches')
 def api_speeches(request):
     """Speeches (canned reply paragraphs), own and shared, with the resolvable placeholder values."""
     return _library_list_response(
         request, Speech, 'speech_id', 'speeches',
-        extra={'placeholders': _speech_placeholders(request)},
+        extra={'placeholders': speech_placeholders(request)},
     )
 
 
@@ -1325,7 +1307,7 @@ def api_speech(request, speech_id):
     """One speech by id, if it is the caller's own or shared."""
     return _library_item_response(
         request, Speech, speech_id, 'speech_id',
-        extra={'placeholders': _speech_placeholders(request)},
+        extra={'placeholders': speech_placeholders(request)},
     )
 
 
@@ -1390,7 +1372,7 @@ def api_upload_speeches(request, upload_id):
         ],
         'suggested': [_recommended_speech(speech, request.user, found) for speech in suggested],
         'shared_fallback': [_recommended_speech(speech, request.user, found) for speech in shared_fallback],
-        'placeholders': _speech_placeholders(request),
+        'placeholders': speech_placeholders(request),
     }
     if line_number:
         payload['untrusted_line_text'] = line_text

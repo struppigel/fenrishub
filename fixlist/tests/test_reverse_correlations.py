@@ -63,6 +63,11 @@ class ReverseCorrelationTests(TestCase):
                          [(SERVICE, 'file hash')])
         self.assertEqual(reverse_status(result['lines'][svc_row]), 'B')
 
+    def test_a_status_the_viewer_turned_off_is_left_empty(self):
+        result = reverse_correlations(self.fix, self.user, compute=True, hidden_statuses='B')
+        found = {entry['text']: entry['line_status'] for entries in result['lines'].values() for entry in entries}
+        self.assertEqual((found[SERVICE], found[INSTALLED]), ('', 'C'))
+
     def test_mau_lines(self):
         result = reverse_correlations(self.mau, self.user, compute=True)
         run_value = str(line_no(MAU, '[RegValue] HKU'))

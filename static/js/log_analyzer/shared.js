@@ -142,6 +142,7 @@ function applySpeechPlaceholders(text) {
 // (no log loaded, another log type) the token stays, like any token without a
 // value. When nothing fits, the token's line goes, and with it one of the
 // blank lines around it, so the reply keeps a single gap.
+// The log page fills it on the server (fill_account_advice): keep both the same.
 const ACCOUNT_ADVICE_TOKEN = '{ACCOUNT_ADVICE}';
 
 function currentAccountAdvice() {

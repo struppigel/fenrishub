@@ -184,6 +184,16 @@ def default_upload_channel(user):
     return 'all' if profile.uploads_all_channels_default else 'mine'
 
 
+def merge_first_log_type(user):
+    """The log type (FRST or Addition) the user's profile puts first in a merge."""
+    from ..models import UserProfile
+
+    try:
+        return user.fenris_profile.merge_first_log_type
+    except (UserProfile.DoesNotExist, AttributeError):
+        return UserProfile.MERGE_FIRST_DEFAULT
+
+
 def redirect_preserving_filters(request, target_url_name):
     """Redirect to a listing view, preserving search/filter query params from POST or GET.
 

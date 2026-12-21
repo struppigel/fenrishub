@@ -35,8 +35,9 @@ from ..rule_sets import (
     SHARED_RULE_SET_KEY,
     can_see_upload,
     is_rule_restricted,
+    off_statuses,
     resolve_effective_rule_set_key,
-    resolve_user_rule_set_key,
+    resolve_viewer_rule_set_key,
     visible_uploads,
 )
 from ..fact_service import attach_fact_info
@@ -151,6 +152,7 @@ def log_analyzer_view(request):
             'upload_link_helper_base': upload_link_helper_base,
             'upload_link_general': upload_link_general,
             'fixlist_template': fixlist_template,
+            'off_rule_statuses': ' '.join(off_statuses(request.user)),
             # Lookups of correlated hashes are only offered while centralbox works.
             'centralbox_available': centralbox_is_available(),
         },
@@ -194,7 +196,9 @@ def analyze_log_api(request):
     if is_guest_request(request):
         viewer_key = SHARED_RULE_SET_KEY
     else:
-        viewer_key = resolve_user_rule_set_key(request.user)
+        # Without the statuses the viewer turned off: a key of its own, so
+        # neither the shared analysis nor the counts below are touched.
+        viewer_key = resolve_viewer_rule_set_key(request.user)
 
     uploaded_log = None
     if upload_id and not is_guest_request(request):
@@ -253,7 +257,7 @@ def uploaded_log_cached_analysis_api(request, upload_id):
         upload_id=upload_id,
         deleted_at__isnull=True,
     )
-    viewer_key = resolve_user_rule_set_key(request.user)
+    viewer_key = resolve_viewer_rule_set_key(request.user)
     # A payload written by an older analyzer has a shape the page no longer reads;
     # the page re-analyses anyway, and that run replaces the cache.
     payload = get_fresh_cached_analysis(uploaded_log, viewer_key)
@@ -333,7 +337,7 @@ def analyze_line_details_api(request):
     )
     # The viewer's own rule set, as their analysis used (guests: shared).
     inspection = inspect_line_matches(
-        line, rule_set_key=resolve_user_rule_set_key(request.user),
+        line, rule_set_key=resolve_viewer_rule_set_key(request.user),
         log_type=log_type, block_lines=block_lines, block_entry=block_entry,
     )
     attach_tags_to_matches(inspection.get('matches'), inspection.get('shadowed_matches'))

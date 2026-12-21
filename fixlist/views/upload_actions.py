@@ -13,7 +13,7 @@ from ..upload_utils import (
     soft_delete_uploaded_log, restore_uploaded_log, execute_merge,
     resolve_ordered_logs_for_merge, schedule_analysis_stats_recalc,
 )
-from .utils import redirect_preserving_filters, _purge_old_trash, check_missing_ids
+from .utils import redirect_preserving_filters, _purge_old_trash, check_missing_ids, merge_first_log_type
 
 
 def _check_unauthorized_uploads(request, logs, *, verb, target, allowed=user_can_delete_uploaded_log):
@@ -248,6 +248,7 @@ def _merge_uploads(request, selected_ids: list, action_scope_uploads, *, to_anal
             ordered_logs=ordered_logs,
             forum_username=username,
             recipient_user=request.user,
+            first_log_type=merge_first_log_type(request.user),
             created_by=request.user,
         )
         _purge_old_trash()

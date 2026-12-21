@@ -7,8 +7,9 @@ from django.utils import timezone
 
 from .analyzer import ANALYSIS_PAYLOAD_FORMAT, analyze_log_text
 from . import background, trash
-from .log_types import analysis_log_type_fresh
+from .log_types import LOG_TYPE_ADDITION, LOG_TYPE_FRST, analysis_log_type_fresh, is_analyzed_log_type
 from .models import UploadedLog, UploadedLogAnalysis
+from .rule_sets import resolve_effective_rule_set_key, split_viewer_key, with_off_statuses
 
 logger = logging.getLogger(__name__)
 
@@ -82,10 +83,20 @@ def get_or_compute_upload_analysis(uploaded_log: UploadedLog, rule_set_key: str)
     return payload, True
 
 
+def _refresh_lock_key(upload_pk: int, rule_set_key: str) -> str:
+    return f'analysis-refresh:{upload_pk}:{rule_set_key}'
+
+
 def _refresh_cached_analysis_in_thread(upload_pk: int, rule_set_key: str) -> None:
+    from django.core.cache import cache
+
     try:
         upload = UploadedLog.objects.get(pk=upload_pk)
         get_or_compute_upload_analysis(upload, rule_set_key)
+        # Done: a rescan may drop the row again before the lock runs out. After
+        # a failure it stays, so page loads do not repeat it at once.
+        if get_fresh_cached_analysis(upload, rule_set_key) is not None:
+            cache.delete(_refresh_lock_key(upload_pk, rule_set_key))
     except Exception:
         logger.exception('Background analysis cache refresh failed (upload_pk=%s)', upload_pk)
 
@@ -98,10 +109,10 @@ def schedule_cached_analysis_refresh(upload: UploadedLog, rule_set_key: str) -> 
     Returns True when a refresh was started."""
     from django.core.cache import cache
 
-    if not cache.add(f'analysis-refresh:{upload.pk}:{rule_set_key}', 1, timeout=300):
+    if not cache.add(_refresh_lock_key(upload.pk, rule_set_key), 1, timeout=300):
         return False
     if getattr(settings, 'TESTING', False):
-        get_or_compute_upload_analysis(upload, rule_set_key)
+        _refresh_cached_analysis_in_thread(upload.pk, rule_set_key)
         return True
     background.start(_refresh_cached_analysis_in_thread, upload.pk, rule_set_key, name=f'analysis-refresh-{upload.pk}')
     return True
@@ -114,6 +125,11 @@ def _recalculate_analysis_stats_in_thread(upload_pk: int) -> None:
     except Exception:
         logger.exception('Background analysis_stats recalculation failed (upload_pk=%s)', upload_pk)
         return
+    # A recipient who turned rule statuses off is shown an analysis without
+    # them: ready when they open the log.
+    viewer_key = with_off_statuses(resolve_effective_rule_set_key(upload), upload.recipient_user)
+    if split_viewer_key(viewer_key)[1] and is_analyzed_log_type(upload.log_type):
+        _refresh_cached_analysis_in_thread(upload_pk, viewer_key)
     try:
         # Look up the log's SHA256s on centralbox while nobody waits for it, so
         # the verdicts are usually there when the log is opened. Does nothing
@@ -243,6 +259,21 @@ def resolve_ordered_logs_for_merge(selected_ids: list[str], scoped_qs):
     return ordered_logs, None
 
 
+def order_logs_for_merge(logs: list[UploadedLog], first_log_type: str) -> list[UploadedLog]:
+    """The logs in the order their content is merged: `first_log_type` (FRST or
+    Addition) before the other of the two.
+
+    Only FRST and Addition logs trade places among themselves; every other log
+    keeps its position, and logs of one type keep their order.
+    """
+    pair = (LOG_TYPE_FRST, LOG_TYPE_ADDITION)
+    sorted_pair = iter(sorted(
+        (log for log in logs if log.log_type in pair),
+        key=lambda log: log.log_type != first_log_type,
+    ))
+    return [next(sorted_pair) if log.log_type in pair else log for log in logs]
+
+
 def merge_log_content(logs: list[UploadedLog]) -> str:
     """Merge content from multiple UploadedLog objects."""
     merged_parts = []
@@ -277,6 +308,7 @@ def execute_merge(
     ordered_logs: list[UploadedLog],
     forum_username: str,
     recipient_user,
+    first_log_type: str,
     created_by=None,
 ) -> UploadedLog:
     """
@@ -284,7 +316,8 @@ def execute_merge(
 
     - Retains the upload_id of the first log
     - Moves other logs to trash (rename with -trsh suffix, with counter on collision)
-    - Creates merged record with combined content
+    - Creates merged record with combined content, FRST and Addition logs
+      ordered by `first_log_type` (order_logs_for_merge)
     - Schedules analysis stats for merged record (best-effort, off-thread)
 
     Returns the merged UploadedLog instance.
@@ -293,7 +326,7 @@ def execute_merge(
         raise ValueError("Cannot merge empty list of logs")
 
     retained_id = ordered_logs[0].upload_id
-    merged_content = merge_log_content(ordered_logs)
+    merged_content = merge_log_content(order_logs_for_merge(ordered_logs, first_log_type))
     now = timezone.now()
 
     with transaction.atomic():

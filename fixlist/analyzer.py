@@ -19,7 +19,7 @@ from .models import (
     ClassificationRule, FactRule, FactTagSource, ParsedFilepathExclusion, RuleCondition, SiteConfig,
     get_default_rule_owner_id, detect_log_type,
 )
-from .rule_sets import SHARED_RULE_SET_KEY, parse_rule_set_key, shared_rule_owners_q
+from .rule_sets import SHARED_RULE_SET_KEY, parse_rule_set_key, shared_rule_owners_q, split_viewer_key
 from .status_types import (
     STATUS_PRECEDENCE,
     VALID_STATUSES,
@@ -123,10 +123,15 @@ def _fired_wholelog_rules(raw_log_text: str, buckets) -> list:
     """The whole-log rules of a matcher set that match the whole log, regex
     rules first."""
     fired = []
+    off_statuses = buckets.get("__off_statuses") or ()
     for rule, compiled in buckets.get("__wholelog_regex", []):
+        if off_statuses and rule.status in off_statuses:
+            continue
         if compiled.search(raw_log_text):
             fired.append(rule)
     for rule, code in buckets.get("__wholelog_script", []):
+        if off_statuses and rule.status in off_statuses:
+            continue
         matched, _error = script_matcher.run_script(code, raw_log_text, var_name="log")
         if matched:
             fired.append(rule)
@@ -1056,7 +1061,23 @@ def find_rule_duplicates(queryset):
     ]
 
 
+def _without_statuses(buckets, off_statuses):
+    """`buckets` for a helper who turned `off_statuses` off: the same matcher
+    sets, marked so that no rule of such a status matches. Only the dicts that
+    carry the mark are copied; the cached buckets other viewers use stay as
+    they are."""
+    marked = {**buckets, "__off_statuses": off_statuses}
+    if buckets.get("__block") is not None:
+        marked["__block"] = {**buckets["__block"], "__off_statuses": off_statuses}
+    if buckets.get("__conditional") is not None:
+        marked["__conditional"] = _without_statuses(buckets["__conditional"], off_statuses)
+    return marked
+
+
 def _get_cached_rule_buckets(rule_set_key: str = SHARED_RULE_SET_KEY, log_type: str | None = None):
+    rule_set_key, off_statuses = split_viewer_key(rule_set_key)
+    if off_statuses:
+        return _without_statuses(_get_cached_rule_buckets(rule_set_key, log_type), off_statuses)
     # Read the version before loading, so a rule saved mid-load leaves this
     # entry tagged with the old version and reloaded next time.
     version = _current_rules_version()
@@ -1907,6 +1928,18 @@ def _build_line_result(
     }
 
 
+def parsed_lines(log_text: str) -> list[dict]:
+    """The lines of an FRST / Addition log as an analysis has them, but parsed
+    only: no rules, so every line is unknown. For what needs just the entry types
+    and components (account_advice) of a log with no stored analysis."""
+    lines = []
+    for item in log_layout.analyzed_lines(log_text):
+        entry = ex.get_frst_entry(item.text)
+        path = ex.extract_any_frst_path(item.text) if entry is None else None
+        lines.append(_build_line_result(item.text, "?", "", [], "", parsed_entry=entry, line_path=path))
+    return lines
+
+
 def _is_filepath_fallback(rule, matcher: str) -> bool:
     """A match through the file path stored with a rule that is not itself a file
     path rule -- typically a parsed rule whose entry did not match the line shape."""
@@ -2208,6 +2241,7 @@ def _flat_block_matches(block: BlockFeatures, block_buckets, exclude_rule_id=Non
     if not block_buckets:
         return []
     where = f" in its block ({block.label})" if block.label else " in its block"
+    off_statuses = block_buckets.get("__off_statuses") or ()
     found = []
     seen = set()
 
@@ -2217,7 +2251,8 @@ def _flat_block_matches(block: BlockFeatures, block_buckets, exclude_rule_id=Non
         if not entry_types_allow(getattr(rule, "only_entry_types", None), block.entry_types):
             return
         seen.add(rule.pk)
-        found.append((rule, reason + where, "block"))
+        if rule.status not in off_statuses:
+            found.append((rule, reason + where, "block"))
 
     for rule in block_buckets["exact"].get(block.text, ()):
         add(rule, "found exact match")
@@ -2446,6 +2481,12 @@ def _flat_matches(line: str, buckets, features: LineFeatures | None = None, excl
     if any(getattr(match[0], "only_entry_types", None) for match in flat):
         line_types = features.entry_types
         flat = [m for m in flat if entry_types_allow(getattr(m[0], "only_entry_types", None), line_types)]
+
+    # Rules of statuses the viewer turned off (_without_statuses): the next
+    # lower priority decides then.
+    off_statuses = buckets.get("__off_statuses")
+    if off_statuses:
+        flat = [m for m in flat if m[0].status not in off_statuses]
 
     # Dropped before the priority split rather than filtered out of the result, so
     # the effective/shadowed groups are what they would be without this rule at all.

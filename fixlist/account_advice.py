@@ -11,6 +11,8 @@ The helper writes the frame of the reply (intro, the general advice, closing
 words) as an ordinary speech with {ACCOUNT_ADVICE} where the sections go; the
 analyzer fills it in on insert (applySpeechPlaceholders in shared.js) from the
 `account_advice` that the analyzer views attach to the analysis when they serve it.
+The log page's "copy secure accounts" button copies the whole filled speech
+(views/speeches.py account_reply_for, fill_account_advice here).
 
 The catalog is plain data. Each entry lists the apps that bring it up; an app
 is found by its program / Store package name, its browser extension name or
@@ -23,6 +25,8 @@ from dataclasses import dataclass, field
 
 from . import regex_engine
 from .log_types import ANALYZED_LOG_TYPES
+
+ACCOUNT_ADVICE_TOKEN = '{ACCOUNT_ADVICE}'
 
 # Lines whose name is a program, a Store package or a browser extension.
 _PROGRAM_ENTRY_TYPES = ('installed_software', 'package')
@@ -1087,6 +1091,27 @@ def account_advice_for(payload):
         sections.append({'key': entry.key, 'title': title, 'found': apps})
         blocks.append(f'{title}\n\n{entry.text}')
     return {'text': '\n\n'.join(blocks), 'sections': sections}
+
+
+def fill_account_advice(text, advice_text):
+    """`text` with {ACCOUNT_ADVICE} replaced by the sections. When none fits, the
+    token's line goes, and with it one of the blank lines around it. The same as
+    fillAccountAdvice in static/js/log_analyzer/shared.js."""
+    if advice_text:
+        return text.replace(ACCOUNT_ADVICE_TOKEN, advice_text)
+    lines = text.split('\n')
+    kept = []
+    index = 0
+    while index < len(lines):
+        if lines[index].strip() != ACCOUNT_ADVICE_TOKEN:
+            kept.append(lines[index].replace(ACCOUNT_ADVICE_TOKEN, ''))
+        else:
+            blank_before = bool(kept) and not kept[-1].strip()
+            blank_after = index + 1 < len(lines) and not lines[index + 1].strip()
+            if blank_before and blank_after:
+                index += 1
+        index += 1
+    return '\n'.join(kept)
 
 
 def attach_account_advice(payload):

@@ -1,5 +1,8 @@
 """Tests for the DB-backed log type detection (seeded built-in rules + custom rules)."""
 
+import importlib
+
+from django.apps import apps
 from django.core.exceptions import ValidationError
 from django.test import TestCase
 
@@ -128,6 +131,59 @@ class BuiltinSeedDetectionTests(TestCase):
         for name, content, expected in self.CASES:
             with self.subTest(name, content=content[:50]):
                 self.assertEqual(detect_log_type(content), expected)
+
+    def test_merged_logs_are_detected_in_either_order(self):
+        by_name = {(name, expected): content for name, content, expected in self.CASES}
+        # Longer than the header window: the second header is outside of it.
+        filler = 'some entry line\n' * 1000
+        for language in ('german', 'dutch', 'spanish', 'french', 'polish', 'portuguese', 'chinese'):
+            frst = by_name[(f'{language}_frst', 'FRST')] + filler
+            addition = by_name[(f'{language}_addition', 'Addition')] + filler
+            for order, content in (('frst first', frst + addition), ('addition first', addition + frst)):
+                with self.subTest(language, order=order):
+                    self.assertEqual(detect_log_type(content), 'FRST&Addition')
+
+
+class MergedLogDetectionMigrationTests(TestCase):
+    """Migration 0139 on a database with hand-made detection rules."""
+
+    def setUp(self):
+        self.migration = importlib.import_module('fixlist.migrations.0139_frst_detection_in_merged_logs')
+
+    def _run(self):
+        self.migration.forwards(apps, None)
+
+    def _rule(self, log_type, pattern, scope='full'):
+        return LogTypeDetectionRule.objects.create(name='Hand-made', log_type=log_type, pattern=pattern, scope=scope)
+
+    def test_unanchored_german_rule_is_disabled(self):
+        addition = 'Zusätzliches Untersuchungsergebnis von Farbar Recovery Scan Tool (x64)\n'
+        rule = self._rule('FRST', self.migration.GERMAN_UNANCHORED)
+        self.assertEqual(detect_log_type(addition), 'FRST&Addition')
+        self._run()
+        rule.refresh_from_db()
+        self.assertFalse(rule.is_enabled)
+        self.assertIn('0139', rule.notes)
+        self.assertEqual(detect_log_type(addition), 'Addition')
+
+    def test_unanchored_german_rule_stays_without_the_built_in_one(self):
+        LogTypeDetectionRule.objects.filter(pattern=self.migration.GERMAN_LINE).update(is_enabled=False)
+        rule = self._rule('FRST', self.migration.GERMAN_UNANCHORED)
+        self._run()
+        rule.refresh_from_db()
+        self.assertTrue(rule.is_enabled)
+
+    def test_russian_addition_rule_is_widened(self):
+        rule = self._rule('Addition', self.migration.RUSSIAN_ADDITION, scope='start')
+        self._run()
+        rule.refresh_from_db()
+        self.assertEqual(rule.scope, 'full')
+
+    def test_edited_rules_are_untouched(self):
+        rule = self._rule('FRST', '^My own Untersuchungsergebnis', scope='start')
+        self._run()
+        rule.refresh_from_db()
+        self.assertEqual((rule.pattern, rule.scope, rule.is_enabled), ('^My own Untersuchungsergebnis', 'start', True))
 
 
 class CustomRuleDetectionTests(TestCase):
