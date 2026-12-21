@@ -67,7 +67,7 @@ _TYPED_MATCHES = {'run': 'registry', 'svc': 'service', 'task': 'task', 'uninstal
                   # registration, a typed command, a PowerShell history and one of its commands, a Defender
                   # event in DEFENDER and TIMELINE (the detection history deleted)
                   'ext': 'extension', 'account': 'account', 'wmi': 'wmi', 'typelib': 'registry', 'typed': 'typed',
-                  'pshistory': 'history', 'pscommand': 'history', 'defhistory': 'event'}
+                  'pshistory': 'history', 'pscommand': 'history', 'defhistory': 'event', 'defscan': 'event'}
 # The links whose entries may give a line its status, and the statuses they may give.
 RATING_MATCHES = frozenset({None, MATCH_SAME_HASH, MATCH_SUMMARY, MATCH_SIGNED})
 SELF_STATUSES = frozenset({'B', 'P', '!'})

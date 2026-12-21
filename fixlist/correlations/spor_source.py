@@ -201,7 +201,7 @@ def spor_log_entries(upload_id, lines, index, known=None, usb_files=None, loaded
         key = _path_key(evidence.path)
         if not key:
             continue
-        index.setdefault(key, []).append({
+        entry = {
             'kind': 'evidence',
             'upload_id': upload_id,
             'log_type': LOG_TYPE_SPOR,
@@ -216,7 +216,11 @@ def spor_log_entries(upload_id, lines, index, known=None, usb_files=None, loaded
             'flags': evidence.flags[:10],
             'severity': evidence_severity(evidence.flags, evidence.file_status),
             'file': file_name(evidence.path),
-        })
+        }
+        if spor_log.is_new_folder(evidence.path, evidence.details):
+            # Spor 0.23.0: a new random-named folder speaks for the files inside.
+            entry['folder'] = True
+        index.setdefault(key, []).append(entry)
 
 
 # ---------------------------------------------------------------------------
@@ -494,13 +498,22 @@ def _summary_pairs(upload_id, lines, known, index):
 HISTORY_DELETED = 'Defender detection history deleted'
 _HISTORY_DELETED_SUMMARY_RE = re.compile(r'Defender detection history deleted \d+ times?\b')
 DEFHISTORY_PREFIX = 'defhistory:'
+# Spor 0.23.0: a Defender scan in DEFENDER ("[1002] Defender full scan aborted:
+# reason 0; started by PC\Bob") and TIMELINE's [DEF] copy of it.
+_DEFENDER_SCAN_RE = re.compile(r'Defender (?:quick |full |custom )?scan (?:\([^()]*\) )?(?:aborted|failed|completed)\b')
+DEFSCAN_PREFIX = 'defscan:'
+
+
+def _is_defender_event(title, item):
+    """True for a DEFENDER line or a TIMELINE [DEF] line."""
+    return title == spor_log.SECTION_DEFENDER or (title == spor_log.SECTION_TIMELINE and 'DEF' in item.tags.split())
 
 
 def _is_history_deleted(title, item):
     """True for a DEFENDER or TIMELINE [DEF] line of a deleted detection history."""
     if item.item.strip() != HISTORY_DELETED:
         return False
-    return title == spor_log.SECTION_DEFENDER or (title == spor_log.SECTION_TIMELINE and 'DEF' in item.tags.split())
+    return _is_defender_event(title, item)
 
 
 def _detail_line(item, main, candidates):
@@ -625,12 +638,36 @@ def _timeline_entries(upload_id, lines, known, index):
             # a merged line's "path:" sub-line is its own.
             details = spor_log.rest_as_written(lines, no, known)
             extra = spor_log.sub_details(lines, no - 1)
-        index.setdefault(key, []).append({
+        entry = {
             'kind': 'evidence', 'upload_id': upload_id, 'log_type': LOG_TYPE_SPOR, 'line_no': no,
             'time': item.time, 'sources': item.tags[:80], 'file_status': item.status, 'details': details[:200],
             'extra': extra, 'flags': item.flags[:10], 'severity': evidence_severity(item.flags, item.status),
             'file': file_name(item.item),
-        })
+        }
+        if spor_log.is_new_folder(item.item, item.rest):
+            entry['folder'] = True
+        index.setdefault(key, []).append(entry)
+
+
+def _deleted_file_entries(upload_id, lines, known, index):
+    """The folder lines of files created and deleted again (Spor 0.23.0: "X\\ =>
+    26 DLLs created and deleted again, last deleted ...", TIMELINE [USN] and
+    TIMESTOMPING) under each file their "files:" sub-lines name (paths below
+    the folder), as when every file had a line of its own. Also under the same
+    files of the similar folders on its "path:" sub-lines."""
+    for no, title, item in spor_log.iter_section_items(lines, known):
+        if not (item.trusted and item.item.endswith('\\') and spor_log.is_path(item.item)
+                and spor_log.DELETED_FOLDER_TEXT in item.rest):
+            continue
+        text, extra = spor_log.as_written(lines, no)
+        names = spor_log.folder_file_names(lines, no)
+        for folder in [item.item, *spor_log.similar_folders(lines, no)]:
+            for name in names:
+                key = _path_key(folder + name)
+                if key:
+                    entry = _plain_mention(upload_id, LOG_TYPE_SPOR, no, text, 'files', file_name(name), section=title,
+                                           time=item.time, tags=item.tags, extra=extra)
+                    index.setdefault(key, []).append(entry)
 
 
 def _event_entries(upload_id, lines, known, index):
@@ -802,6 +839,8 @@ def _text_keys(title, item, body):
     if item.time and _is_history_deleted(title, item):
         # DEFENDER's [1013] line and TIMELINE's [DEF] copy of the same event.
         found.append((DEFHISTORY_PREFIX + item.time, 'typed', ''))
+    if item.time and _is_defender_event(title, item) and _DEFENDER_SCAN_RE.match(full):
+        found.append((DEFSCAN_PREFIX + item.time, 'typed', ''))
     if 'Defender exclusion' in full:
         for value, kind in _exclusion_targets(full):
             if kind == 'name':
@@ -986,7 +1025,7 @@ def _detail_keys(item, own):
     keys = [key for key in argument_paths(text) if key not in own]
     main = _main_key(item)
     if main:
-        folder = ntpath.dirname(main)
+        folder = ntpath.dirname(main).rstrip('\\')   # "e:\\" for a file in a drive's root
         for name in _BARE_NAME_RE.findall(item.text):
             key = f'{folder}\\{name.lower()}'
             if key not in own and key not in keys:
@@ -1180,6 +1219,7 @@ def build(upload_id, lines, known=None):
     spor_log_entries(upload_id, lines, index, known, usb_files, loaded_files)
     _defender_event_entries(upload_id, lines, known, index)
     _timeline_entries(upload_id, lines, known, index)
+    _deleted_file_entries(upload_id, lines, known, index)
     _pathless_entries(upload_id, lines, known, index)
     _group_entries(upload_id, lines, known, index)
     pairs = _summary_pairs(upload_id, lines, known, index)

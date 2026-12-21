@@ -206,6 +206,11 @@ _PATCHED_PATH_SUB_KEYS = frozenset({'program', 'folder'})
 # TIMELINE sub-lines that are files with their own time ("path: X [status] =>
 # <time>, ...", "script: X => <created>; N bytes").
 _TIMELINE_SUB_KEYS = frozenset({'path', 'script'})
+# Spor 0.23.0: "[NEW] C:\...\7WP65k78z4PQxKD\ => new folder with a random-looking name, empty".
+NEW_FOLDER_TEXT = 'new folder with a random-looking name'
+# Spor 0.23.0: "[USN] C:\...\Temp\app\ => 26 DLLs created and deleted again, last deleted <time>"
+# ("programs, scripts and DLLs", "programs and scripts").
+DELETED_FOLDER_TEXT = ' created and deleted again, last deleted '
 MAX_EXTRA = 6
 
 
@@ -319,6 +324,39 @@ def folder_path(path):
 
 # USB DRIVES: a folder's attributes ("attributes hidden, system, folder; ...").
 _HIDDEN_ATTRIBUTES_RE = re.compile(r'(?:^|; )attributes [^;]*\b(?:hidden|system)\b')
+
+
+def is_new_folder(path, details):
+    """True for a TIMELINE line about a new random-named folder (Spor 0.23.0)."""
+    return (path or '').endswith('\\') and NEW_FOLDER_TEXT in (details or '')
+
+
+def folder_file_names(lines, line_no):
+    """The names on the "files:" sub-lines of item line `line_no` (from 1)."""
+    names = []
+    for body in lines[line_no:]:
+        sub = _sub_line(_body(body))
+        if sub is None:
+            break
+        if sub[0] == 'files':
+            names.extend(name for name in sub[1].strip().split(', ') if name)
+    return names
+
+
+def similar_folders(lines, line_no):
+    r"""The folders on the "path:" sub-lines of item line `line_no` (from 1): older
+    folders with the same files (Spor 0.23.0: "path: C:\...\x_0839010c\ => <time>;
+    deleted <time>")."""
+    folders = []
+    for body in lines[line_no:]:
+        sub = _sub_line(_body(body))
+        if sub is None:
+            break
+        if sub[0] == 'path':
+            folder = sub[1].strip().split(' => ', 1)[0]
+            if folder.endswith('\\') and is_path(folder):
+                folders.append(folder)
+    return folders
 
 
 def is_hidden_folder(item):
