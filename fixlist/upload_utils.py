@@ -1,7 +1,9 @@
 """Upload merge and soft-delete utilities."""
+import json
 import logging
 
 from django.conf import settings
+from django.core.serializers.json import DjangoJSONEncoder
 from django.db import IntegrityError, transaction
 from django.utils import timezone
 
@@ -166,6 +168,73 @@ def schedule_analysis_stats_recalc(upload: UploadedLog) -> None:
         upload.recalculate_analysis_stats()
         return
     background.start(_recalculate_analysis_stats_in_thread, upload.pk, name=f'analysis-stats-{upload.pk}')
+
+
+def _analysis_if_changed(upload: UploadedLog, rule_set_key: str):
+    """A new analysis of (upload, rule set), or None when the cached one already says the same."""
+    analysis = analyze_log_text(upload.content, rule_set_key, upload.log_type)
+    # The cached payload went through JSON, so compare what this one would be stored as.
+    if get_fresh_cached_analysis(upload, rule_set_key) == json.loads(json.dumps(analysis, cls=DjangoJSONEncoder)):
+        return None
+    return analysis
+
+
+def _rescan_viewed_log(upload_pk: int, viewer_key: str) -> None:
+    """Analyze a log again with the current rules; writes only when a result changed.
+
+    A rewrite with equal results would still outdate the correlations cached
+    for the log and its related logs, so every page view would compute them anew.
+    """
+    from .rule_sets import OFF_MARK, SHARED_RULE_SET_KEY
+
+    upload = UploadedLog.objects.get(pk=upload_pk)
+    stats_keys = {SHARED_RULE_SET_KEY, resolve_effective_rule_set_key(upload)}
+    if any(_analysis_if_changed(upload, key) is not None for key in stats_keys):
+        # The recalculation drops the analyses without turned off statuses:
+        # make them again, or their helpers find the log without verdicts.
+        other_keys = set(UploadedLogAnalysis.objects.filter(
+            upload=upload, rule_set_key__contains=OFF_MARK,
+        ).values_list('rule_set_key', flat=True))
+        upload.recalculate_analysis_stats()
+    else:
+        other_keys = set()
+    for key in (other_keys | {viewer_key}) - stats_keys:
+        analysis = _analysis_if_changed(upload, key)
+        if analysis is not None:
+            store_cached_analysis(upload, key, analysis)
+
+
+def _rescan_lock_key(upload_pk: int, viewer_key: str) -> str:
+    return f'view-rescan:{upload_pk}:{viewer_key}'
+
+
+def _rescan_viewed_log_in_thread(upload_pk: int, viewer_key: str) -> None:
+    from django.core.cache import cache
+
+    try:
+        _rescan_viewed_log(upload_pk, viewer_key)
+    except Exception:
+        logger.exception('Background rescan of a viewed log failed (upload_pk=%s)', upload_pk)
+    finally:
+        cache.delete(_rescan_lock_key(upload_pk, viewer_key))
+
+
+def schedule_view_rescan(upload: UploadedLog, viewer_key: str) -> bool:
+    """Rescan a log someone opened, off the request thread, so the next load shows
+    the verdicts and stats of the current rules. `viewer_key` is the rule set key
+    the page shows. One rescan at a time per log and key; none for trashed logs
+    and log types the rules do not apply to. Returns True when one was started."""
+    from django.core.cache import cache
+
+    if upload.deleted_at is not None or not is_analyzed_log_type(upload.log_type):
+        return False
+    if not cache.add(_rescan_lock_key(upload.pk, viewer_key), 1, timeout=300):
+        return False
+    if getattr(settings, 'TESTING', False):
+        _rescan_viewed_log_in_thread(upload.pk, viewer_key)
+        return True
+    background.start(_rescan_viewed_log_in_thread, upload.pk, viewer_key, name=f'view-rescan-{upload.pk}')
+    return True
 
 
 def start_reanalysis_process(log_type: str, only_untagged: bool) -> int:

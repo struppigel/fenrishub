@@ -206,7 +206,6 @@ class AlertFormTests(TestCase):
         response = self.client.get(reverse('add_rule'))
         self.assertContains(response, 'name="color_match" checked')
         self.assertContains(response, 'name="color_match_present"')
-        self.assertContains(response, 'id="rulePlaceholderHelp"')
 
     def test_preview_fills_the_text_and_warns(self):
         response = self.client.post(reverse('test_rule_api'), json.dumps({

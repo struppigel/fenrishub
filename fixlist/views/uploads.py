@@ -53,6 +53,7 @@ from ..tagging import (
 from ..username_merge import rename_logs
 from ..upload_utils import (
     execute_merge, schedule_analysis_stats_recalc, get_fresh_cached_analysis, schedule_cached_analysis_refresh,
+    schedule_view_rescan,
 )
 from .. import centralbox_auto, spam_filter
 from .centralbox import (
@@ -484,6 +485,13 @@ _FRST_STAT_FIELDS = tuple(
 )
 
 
+def _page_rule_set_key(uploaded_log, viewer):
+    """The key of the analysis the log page shows `viewer`: the log's rule set, or
+    their own in training, without the statuses they turned off."""
+    base = resolve_user_rule_set_key(viewer) if is_rule_restricted(viewer) else resolve_effective_rule_set_key(uploaded_log)
+    return with_off_statuses(base, viewer)
+
+
 def _apply_rule_statuses(uploaded_log, highlight, viewer=None):
     """Colour a highlighted log's lines by their rule verdicts and fill the summary box.
 
@@ -506,9 +514,7 @@ def _apply_rule_statuses(uploaded_log, highlight, viewer=None):
     """
     restricted = is_rule_restricted(viewer)
     turned_off = off_statuses(viewer)
-    rule_set_key = with_off_statuses(
-        resolve_user_rule_set_key(viewer) if restricted else resolve_effective_rule_set_key(uploaded_log), viewer,
-    )
+    rule_set_key = _page_rule_set_key(uploaded_log, viewer)
     label = f'{rule_set_label(rule_set_key)} rules'
     if turned_off:
         label += f' without {" ".join(turned_off)}'
@@ -629,7 +635,8 @@ def view_uploaded_log(request, upload_id):
             return redirect('view_uploaded_log', upload_id=upload_id)
 
     # Detection rules are editable, so a stored type can be stale; refresh it on view.
-    if uploaded_log.recalculate_log_type():
+    type_changed = uploaded_log.recalculate_log_type()
+    if type_changed:
         schedule_analysis_stats_recalc(uploaded_log)
 
     # Empty unless the log type has a converter and it found something to report.
@@ -698,7 +705,7 @@ def view_uploaded_log(request, upload_id):
         logger.exception('Finding the tags failed for %s', upload_id)
         rule_tags = []
 
-    return render(request, 'view_uploaded_log.html', {
+    response = render(request, 'view_uploaded_log.html', {
         'uploaded_log': uploaded_log,
         'converted_response': converted_response,
         'account_reply': _account_reply(request, uploaded_log, analysis),
@@ -716,6 +723,12 @@ def view_uploaded_log(request, upload_id):
         # Training mode: an unassigned log would leave the helper's view.
         'can_unassign': not is_rule_restricted(request.user),
     })
+
+    # After the page is built, so it never reads a half-written analysis. A
+    # changed log type already started one above.
+    if not type_changed:
+        schedule_view_rescan(uploaded_log, _page_rule_set_key(uploaded_log, request.user))
+    return response
 
 
 RELATED_LOGS_LIMIT = 100

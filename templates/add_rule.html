@@ -446,10 +446,7 @@ textarea has no name, so it is never submitted.
             </div>
             <div class="form-group">
                 <label for="ruleDescription">description (optional)</label>
-                <textarea id="ruleDescription" name="description" rows="3" placeholder="What this rule matches...">{{ form_description }}</textarea>
-                <div id="rulePlaceholderHelp" class="rule-option-note" hidden>
-                    This is the alert text. Placeholders filled from the log: <code>{LINE}</code> the whole line with the match, <code>{MATCH}</code> only the matched text<span id="rulePlaceholderHelpRegex">, <code>{1}</code> a regex group by number, <code>{name}</code> a named group <code>(?P&lt;name&gt;...)</code></span><span id="rulePlaceholderHelpScript">, <code>{1}</code> and <code>{name}</code> what the script sets <code>groups</code> to: a <code>re</code> match, a dict or a list, e.g. <code>groups = re.search(r"Harddisk(\d+)", <span id="rulePlaceholderHelpVar">line</span>)</code></span>. Several matches become one alert listing the different values.
-                </div>
+                <textarea id="ruleDescription" name="description" rows="5" placeholder="What this rule matches...">{{ form_description }}</textarea>
             </div>
             {% if editing %}
             {% comment %}
@@ -1600,18 +1597,15 @@ textarea has no name, so it is never submitted.
     }
 
     /* An alert rule's priority only orders the colours, and its description is
-     * the alert text, which can have placeholders. */
+     * the alert text. */
+    const DESCRIPTION_HINT = document.getElementById('ruleDescription').placeholder;
     const PRIORITY_LABEL = document.getElementById('rulePriorityLabel').textContent;
     function syncAlertWording() {
         const alertRule = RuleForm.isAlert(RULE_FORM);
         const label = document.getElementById('rulePriorityLabel');
         label.textContent = alertRule ? PRIORITY_LABEL.replace('priority', 'coloring order').replace('higher wins', 'higher on top') : PRIORITY_LABEL;
         label.title = alertRule ? 'an alert always fires; this only decides which color is on top' : '';
-        document.getElementById('rulePlaceholderHelp').hidden = !alertRule;
-        const matchType = RULE_FORM.matchType.value;
-        document.getElementById('rulePlaceholderHelpRegex').hidden = matchType !== 'regex';
-        document.getElementById('rulePlaceholderHelpScript').hidden = matchType !== 'script';
-        document.getElementById('rulePlaceholderHelpVar').textContent = isWholeLogActive() ? 'log' : 'line';
+        document.getElementById('ruleDescription').placeholder = alertRule ? 'Alert text...' : DESCRIPTION_HINT;
     }
 
     /* Editing saves one rule, so line breaks would be stored inside a single
