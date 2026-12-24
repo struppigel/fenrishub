@@ -56,6 +56,7 @@ class GuestAnalyzerAccessTests(TestCase):
         self.assertIn('id="parseButton"', body)
         # Guest token must be exposed to JS for API calls.
         self.assertIn(f'guestToken: "{GUEST_TOKEN}"', body)
+        self.assertIn('relatedAlertsUrl: ""', body)
         self.assertNotIn('id="speechMenu"', body)
         # Capturing marked text as a speech needs an account to own the speech,
         # so the button and its modal must not render for guests.

@@ -178,6 +178,7 @@ async function loadSelectedUploadForAnalyzer() {
             // show them with the cached analysis instead of waiting for the
             // fresh one (parseLogs asks again afterwards, which is cheap).
             if (typeof refreshCaseCorrelations === 'function') refreshCaseCorrelations(uploadId);
+            if (typeof refreshRelatedAlerts === 'function') refreshRelatedAlerts(uploadId);
             if (typeof refreshCentralboxSuggestions === 'function') refreshCentralboxSuggestions(uploadId);
             stopSpinner();
             stopSpinner = startStatusSpinner(

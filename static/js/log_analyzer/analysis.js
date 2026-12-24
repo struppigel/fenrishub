@@ -660,91 +660,116 @@ function scrollToAnalyzedLine(index) {
     return true;
 }
 
-function renderWarnings(warnings) {
-    const container = document.getElementById('analysisWarnings');
-    const warningList = Array.isArray(warnings) ? warnings : [];
-    container.innerHTML = '';
-    const startHidden = readStoredAnalysisWarningsHidden();
+// "from Addition log <id>, Spor log <id>", each ID linking to its log page.
+function buildWarningSourceLine(sources) {
+    const line = document.createElement('div');
+    line.className = 'analysis-warning-source';
+    line.appendChild(document.createTextNode('from '));
+    sources.forEach((source, index) => {
+        if (index > 0) line.appendChild(document.createTextNode(', '));
+        line.appendChild(document.createTextNode(source.log_type ? `${source.log_type} log ` : 'log '));
+        const link = document.createElement('a');
+        link.href = correlationLogUrl(source);
+        link.target = '_blank';
+        link.rel = 'noopener noreferrer';
+        link.textContent = source.upload_id;
+        line.appendChild(link);
+    });
+    return line;
+}
 
-    if (warningList.length === 0) {
+// One box of the alert area, for an alert of the open log or of related logs.
+function buildWarningElement(warning) {
+    const warningElement = document.createElement('div');
+    warningElement.className = 'analysis-warning';
+    warningElement.hidden = readStoredAnalysisWarningsHidden();
+
+    const titleText = String(warning.title || 'Warning').trim();
+    const messageText = String(warning.message || '').trim();
+    const showMessage = messageText && messageText.toLowerCase() !== titleText.toLowerCase();
+
+    const headerElement = document.createElement('div');
+    headerElement.className = 'analysis-warning-header';
+
+    const titleElement = document.createElement('div');
+    titleElement.className = 'analysis-warning-title';
+    titleElement.textContent = titleText;
+
+    const closeButton = document.createElement('button');
+    closeButton.type = 'button';
+    closeButton.className = 'analysis-warning-close';
+    closeButton.setAttribute('aria-label', 'Close warning');
+    closeButton.textContent = 'x';
+    closeButton.title = 'hide this alert';
+    closeButton.addEventListener('click', () => {
+        warningElement.hidden = true;
         applyAnalysisWarningsVisibility();
-        return;
-    }
-    warningList.forEach((warning) => {
-        const warningElement = document.createElement('div');
-        warningElement.className = 'analysis-warning';
-        warningElement.hidden = startHidden;
-
-        const titleText = String(warning.title || 'Warning').trim();
-        const messageText = String(warning.message || '').trim();
-        const showMessage = messageText && messageText.toLowerCase() !== titleText.toLowerCase();
-
-        const headerElement = document.createElement('div');
-        headerElement.className = 'analysis-warning-header';
-
-        const titleElement = document.createElement('div');
-        titleElement.className = 'analysis-warning-title';
-        titleElement.textContent = titleText;
-
-        const closeButton = document.createElement('button');
-        closeButton.type = 'button';
-        closeButton.className = 'analysis-warning-close';
-        closeButton.setAttribute('aria-label', 'Close warning');
-        closeButton.textContent = 'x';
-        closeButton.title = 'hide this alert';
-        closeButton.addEventListener('click', () => {
-            warningElement.hidden = true;
-            applyAnalysisWarningsVisibility();
-        });
-
-        // Shown only on the first open warning while two or more are open
-        // (applyAnalysisWarningsVisibility).
-        const hideAllButton = document.createElement('button');
-        hideAllButton.type = 'button';
-        hideAllButton.className = 'analysis-warning-hide-all';
-        hideAllButton.textContent = 'hide all';
-        hideAllButton.title = 'hide all alerts, also for the next logs';
-        hideAllButton.hidden = true;
-        hideAllButton.addEventListener('click', () => setAllAnalysisWarningsHidden(true));
-
-        const actionsElement = document.createElement('div');
-        actionsElement.className = 'analysis-warning-header-actions';
-        actionsElement.appendChild(hideAllButton);
-        actionsElement.appendChild(closeButton);
-
-        headerElement.appendChild(titleElement);
-        headerElement.appendChild(actionsElement);
-        warningElement.appendChild(headerElement);
-
-        if (showMessage) {
-            const messageElement = document.createElement('div');
-            messageElement.className = 'analysis-warning-message';
-            messageElement.textContent = messageText;
-            warningElement.appendChild(messageElement);
-        }
-
-        if (Array.isArray(warning.details) && warning.details.length > 0) {
-            const detailsList = document.createElement('ul');
-            detailsList.className = 'analysis-warning-details';
-            warning.details.forEach((detail) => {
-                const detailItem = document.createElement('li');
-                detailItem.textContent = detail;
-                detailsList.appendChild(detailItem);
-            });
-            warningElement.appendChild(detailsList);
-        }
-
-        // Speeches and snippets suggested for this warning: those triggered by
-        // the built-in tag of its code or by its alert rules' tags
-        // (speech_suggestions.js).
-        warningElement.dataset.tagIds = JSON.stringify(Array.isArray(warning.tag_ids) ? warning.tag_ids : []);
-        if (typeof renderWarningSpeechRow === 'function') {
-            renderWarningSpeechRow(warningElement);
-        }
-
-        container.appendChild(warningElement);
     });
 
+    // Shown only on the first open warning while two or more are open
+    // (applyAnalysisWarningsVisibility).
+    const hideAllButton = document.createElement('button');
+    hideAllButton.type = 'button';
+    hideAllButton.className = 'analysis-warning-hide-all';
+    hideAllButton.textContent = 'hide all';
+    hideAllButton.title = 'hide all alerts, also for the next logs';
+    hideAllButton.hidden = true;
+    hideAllButton.addEventListener('click', () => setAllAnalysisWarningsHidden(true));
+
+    const actionsElement = document.createElement('div');
+    actionsElement.className = 'analysis-warning-header-actions';
+    actionsElement.appendChild(hideAllButton);
+    actionsElement.appendChild(closeButton);
+
+    headerElement.appendChild(titleElement);
+    headerElement.appendChild(actionsElement);
+    warningElement.appendChild(headerElement);
+
+    if (showMessage) {
+        const messageElement = document.createElement('div');
+        messageElement.className = 'analysis-warning-message';
+        messageElement.textContent = messageText;
+        warningElement.appendChild(messageElement);
+    }
+
+    if (Array.isArray(warning.details) && warning.details.length > 0) {
+        const detailsList = document.createElement('ul');
+        detailsList.className = 'analysis-warning-details';
+        warning.details.forEach((detail) => {
+            const detailItem = document.createElement('li');
+            detailItem.textContent = detail;
+            detailsList.appendChild(detailItem);
+        });
+        warningElement.appendChild(detailsList);
+    }
+
+    // An alert of related logs (related_alerts.js) names them.
+    if (Array.isArray(warning.sources) && warning.sources.length > 0) {
+        warningElement.appendChild(buildWarningSourceLine(warning.sources));
+    }
+
+    // Speeches and snippets suggested for this warning: those triggered by
+    // the built-in tag of its code or by its alert rules' tags
+    // (speech_suggestions.js).
+    warningElement.dataset.tagIds = JSON.stringify(Array.isArray(warning.tag_ids) ? warning.tag_ids : []);
+    if (typeof renderWarningSpeechRow === 'function') {
+        renderWarningSpeechRow(warningElement);
+    }
+
+    return warningElement;
+}
+
+// The open log's own alerts: related_alerts.js leaves out equal ones.
+let ownAnalysisWarnings = [];
+
+function renderWarnings(warnings) {
+    const container = document.getElementById('analysisWarnings');
+    const hasRelated = typeof renderRelatedAlerts === 'function';
+    const relatedStates = hasRelated ? relatedAlertHiddenStates() : null;
+    ownAnalysisWarnings = Array.isArray(warnings) ? warnings : [];
+    container.innerHTML = '';
+    ownAnalysisWarnings.forEach((warning) => container.appendChild(buildWarningElement(warning)));
+    if (hasRelated) renderRelatedAlerts(relatedStates);
     applyAnalysisWarningsVisibility();
 }
 
@@ -796,6 +821,9 @@ async function parseLogs() {
     }
     if (typeof refreshCaseCorrelations === 'function') {
         refreshCaseCorrelations(selectedUploadId);
+    }
+    if (typeof refreshRelatedAlerts === 'function') {
+        refreshRelatedAlerts(selectedUploadId);
     }
 
     document.getElementById('logInput').style.display = 'none';

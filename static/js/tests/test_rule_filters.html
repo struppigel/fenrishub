@@ -1,0 +1,107 @@
+<!DOCTYPE html>
+<!--
+  Tests for rule_filters.js, the rules page's search bar and filter dropdowns.
+
+  Changing a filter keeps what the search bar holds, also when it was not
+  searched for yet. Coming Back to a list or reloading it shows that list's
+  own filters, not values the browser kept from a later search.
+
+  Open this file directly in a browser (no build step needed).
+  Pass = green row, Fail = red row with an error message.
+-->
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>rule filter tests</title>
+<style>
+  body { font-family: monospace; padding: 16px; background: #1a1a1a; color: #ccc; }
+  .pass { color: #6f9; }
+  .fail { color: #f66; }
+  #summary { margin-top: 12px; font-weight: bold; }
+</style>
+</head>
+<body>
+<h1>rule_filters.js – search bar and filters</h1>
+<ul id="results"></ul>
+<div id="summary"></div>
+
+<!-- As served for the list ?q=old&status=B -->
+<form id="bar">
+    <select name="search_mode"><option value="text" selected>text</option><option value="regex">regex</option></select>
+    <input type="text" name="q" value="old">
+    <input type="date" name="created_from" value="">
+    <input type="date" name="created_to" value="">
+</form>
+<select id="status"><option value="">all</option><option value="B" selected>B</option></select>
+<select id="match"><option value="">all</option><option value="exact">exact</option></select>
+
+<script src="../rule_filters.js"></script>
+<script>
+let passed = 0;
+let failed = 0;
+const list = document.getElementById('results');
+
+function assert(description, condition, detail) {
+    const li = document.createElement('li');
+    li.className = condition ? 'pass' : 'fail';
+    li.textContent = (condition ? '✓ ' : '✗ ') + description + (!condition && detail ? ' — ' + detail : '');
+    if (condition) passed++; else failed++;
+    list.appendChild(li);
+}
+
+const { withSearchFields, withFilter, resetFilters, mayRestoreFields } = window.RuleFilters;
+const form = document.getElementById('bar');
+const selects = [document.getElementById('status'), document.getElementById('match')];
+const base = 'http://x/rules/?q=old&status=B&tags=1&tags=2&page=3';
+
+function fill(values) {
+    form.reset();
+    Object.entries(values).forEach(([name, value]) => { form.elements[name].value = value; });
+}
+
+function assertUrl(description, url, expected) {
+    assert(description, url.search === expected, url.search);
+}
+
+(function testFilterKeepsSearchBar() {
+    fill({ q: 'a&b c' });
+    assertUrl('typed text is kept when the status changes, on page 1',
+        withSearchFields(withFilter(base, 'status', 'P'), form), '?q=a%26b+c&status=P&tags=1&tags=2');
+    fill({ q: 'x', search_mode: 'regex', created_from: '2026-01-02', created_to: '2026-01-03' });
+    assertUrl('search mode and dates are kept too',
+        withSearchFields('http://x/rules/', form),
+        '?q=x&search_mode=regex&created_from=2026-01-02&created_to=2026-01-03');
+    fill({ q: '' });
+    assertUrl('an emptied search does not come back',
+        withSearchFields(withFilter(base, 'status', ''), form), '?tags=1&tags=2');
+    fill({});
+    assertUrl('the match type "regex" leaves the search mode alone',
+        withSearchFields(withFilter('http://x/rules/?q=old', 'match', 'regex'), form), '?q=old&match=regex');
+})();
+
+(function testResetToServedList() {
+    fill({ q: 'later', search_mode: 'regex', created_from: '2026-01-02', created_to: '2026-01-03' });
+    selects[0].value = '';
+    selects[1].value = 'exact';
+    let modeChanges = 0;
+    form.elements.search_mode.addEventListener('change', () => { modeChanges++; });
+    resetFilters(form, selects);
+    assertUrl('the search bar is back to the served values',
+        withSearchFields('http://x/rules/', form), '?q=old');
+    assert('the dropdowns are back to the served values',
+        selects[0].value === 'B' && selects[1].value === '', selects.map((s) => s.value).join());
+    assert('the search mode announces its change', modeChanges === 1, String(modeChanges));
+})();
+
+(function testWhenToReset() {
+    assert('reset after Back and reload',
+        mayRestoreFields(true, 'navigate') && mayRestoreFields(false, 'back_forward') && mayRestoreFields(false, 'reload'));
+    assert('no reset when the page is opened normally', !mayRestoreFields(false, 'navigate'));
+})();
+
+document.getElementById('summary').textContent =
+    failed === 0 ? `ALL PASS (${passed})` : `${failed} FAILED, ${passed} passed`;
+document.getElementById('summary').className = failed === 0 ? 'pass' : 'fail';
+</script>
+</body>
+</html>

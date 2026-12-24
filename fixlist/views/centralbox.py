@@ -28,6 +28,7 @@ from ..correlation_keys import line_path_keys
 from ..file_hashes import is_md5, is_sha256
 from ..log_types import LOG_TYPE_SPOR
 from ..models import HashVerdict, RuleTag, UploadedLog, UploadedLogFileHash
+from ..related_alerts import related_alerts
 from ..rule_sets import off_statuses, visible_uploads
 from ..status_types import dominant_status
 from ..tagging import centralbox_tags_by_sha, tag_implications, with_implied
@@ -418,6 +419,20 @@ def case_correlations_api(request):
         'correlations': result['lines'], 'statuses': result.get('statuses') or {},
         'notes': result.get('notes') or {},
     })
+
+
+@login_required
+@require_http_methods(['GET'])
+def related_alerts_api(request):
+    """The alerts of the upload's related logs, for the analyzer page:
+    {alerts, pending} (related_alerts.py). `pending`: a related log is still
+    being analyzed, ask again."""
+    upload_id = (request.GET.get('upload_id') or '').strip()
+    uploaded_log = visible_uploads(request.user).filter(upload_id=upload_id).first() if upload_id else None
+    if uploaded_log is None:
+        return JsonResponse({'alerts': [], 'pending': False})
+    alerts, pending = related_alerts(uploaded_log, request.user)
+    return JsonResponse({'alerts': alerts, 'pending': pending})
 
 
 def _reverse_answer(uploaded_log, user):

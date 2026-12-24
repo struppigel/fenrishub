@@ -1,0 +1,156 @@
+<!DOCTYPE html>
+<!--
+  Tests for related_alerts.js: alerts of related logs in the analyzer's alert
+  area, after the open log's own alerts (analysis.js renderWarnings).
+
+  Open this file directly in a browser (no build step needed).
+  Pass = green row, Fail = red row with an error message.
+-->
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>related alert tests</title>
+<style>
+  body { font-family: monospace; padding: 16px; background: #1a1a1a; color: #ccc; }
+  h1   { font-size: 1rem; margin-bottom: 12px; }
+  .pass { color: #6f9; }
+  .fail { color: #f66; }
+  #summary { margin-top: 12px; font-weight: bold; }
+</style>
+</head>
+<body>
+<h1>related_alerts.js – alerts of related logs</h1>
+<ul id="results"></ul>
+<div id="summary"></div>
+
+<div id="analysisWarnings" hidden></div>
+<button id="analysisWarningsRestore" hidden></button>
+
+<script>
+window.logAnalyzerConfig = { relatedAlertsUrl: '/related/', caseCorrelationsUrl: '' };
+// Requests wait here until a test answers them.
+const requests = [];
+window.fetch = (url) => new Promise((resolve) => {
+    requests.push({ url, answer: (body, ok = true) => resolve({ ok, json: async () => body }) });
+});
+// Retries run only when a test says so.
+let timers = [];
+window.setTimeout = (run, delay) => { timers.push({ run, delay }); return timers.length; };
+window.clearTimeout = () => { timers = []; };
+</script>
+<script src="../../common.js"></script>
+<script src="../shared.js"></script>
+<script src="../analysis.js"></script>
+<script src="../../correlation_format.js"></script>
+<script src="../case_correlations.js"></script>
+<script src="../related_alerts.js"></script>
+
+<script>
+let passed = 0;
+let failed = 0;
+const list = document.getElementById('results');
+
+function assert(description, condition, detail) {
+    const li = document.createElement('li');
+    li.className = condition ? 'pass' : 'fail';
+    li.textContent = (condition ? '✓ ' : '✗ ') + description + (!condition && detail ? ' — ' + detail : '');
+    if (condition) passed++; else failed++;
+    list.appendChild(li);
+}
+
+function assertBoxes(description, expected, elements = getAnalysisWarningElements()) {
+    const actual = elements.map((el) => {
+        const message = el.querySelector('.analysis-warning-message');
+        return message ? message.textContent : '';
+    });
+    assert(description, JSON.stringify(actual) === JSON.stringify(expected), 'got ' + JSON.stringify(actual));
+}
+
+const openBoxes = () => getAnalysisWarningElements().filter((el) => !el.hidden);
+const own = (message) => ({ code: 'alert_rule_1', title: 'Alert rule matched', message, details: [], tag_ids: [] });
+const related = (message, ids = ['add-log'], extra = {}) => ({
+    ...own(message), sources: ids.map((id) => ({ upload_id: id, log_type: 'Addition' })), ...extra,
+});
+
+async function answerLast(body, ok = true) {
+    requests[requests.length - 1].answer(body, ok);
+    for (let i = 0; i < 6; i += 1) await Promise.resolve();
+}
+
+(async () => {
+    Fenris.storage.setFlag(ANALYSIS_WARNINGS_HIDDEN_KEY, false);
+
+    renderWarnings([own('one')]);
+    refreshRelatedAlerts('open-log');
+    assert('asks for the open log', requests[0].url === '/related/?upload_id=open-log', requests[0].url);
+    await answerLast({ alerts: [related('one'), related('two', ['add-log', 'spor-log'])], pending: false });
+    assertBoxes('own alerts first, an equal related one is not repeated', ['one', 'two']);
+
+    const source = document.querySelector('.analysis-warning-source');
+    assert('the source line names every log',
+        source.textContent === 'from Addition log add-log, Addition log spor-log', source.textContent);
+    const link = source.querySelector('a');
+    assert('each log links to its page in a new tab',
+        link.getAttribute('href') === '/uploads/add-log/' && link.target === '_blank', link.outerHTML);
+    assert('own alerts have no source line', document.querySelectorAll('.analysis-warning-source').length === 1);
+
+    openBoxes()[1].querySelector('.analysis-warning-close').click();
+    assertBoxes('x hides a related alert', ['one'], openBoxes());
+    renderWarnings([own('one'), own('new')]);
+    assertBoxes('it stays closed when the log is analyzed again', ['one', 'new'], openBoxes());
+    refreshRelatedAlerts('open-log');
+    await answerLast({ alerts: [related('two', ['add-log', 'spor-log']), related('three')], pending: false });
+    assertBoxes('and when other related alerts arrive', ['one', 'new', 'three'], openBoxes());
+    assert('it counts as hidden', document.getElementById('analysisWarningsRestore').textContent === '⚠ 1 hidden alert');
+
+    refreshRelatedAlerts('open-log');
+    await answerLast({}, false);
+    assertBoxes('a failed request changes nothing', ['one', 'new', 'three'], openBoxes());
+
+    refreshRelatedAlerts('open-log');
+    const late = requests[requests.length - 1];
+    renderWarnings([]);
+    refreshRelatedAlerts('second-log');
+    assertBoxes('another log clears the related alerts at once', []);
+    assert('and hides the empty area', document.getElementById('analysisWarnings').hidden);
+    late.answer({ alerts: [related('late')], pending: false });
+    await answerLast({ alerts: [related('second')], pending: false });
+    assertBoxes('a late answer for the previous log is ignored', ['second']);
+    assert('related alerts show without own ones', !document.getElementById('analysisWarnings').hidden);
+
+    const incomplete = { code: 'incomplete_logs', title: 'Incomplete logs detected', message: 'incomplete' };
+    renderWarnings([incomplete]);
+    refreshRelatedAlerts('second-log');
+    await answerLast({ alerts: [related('incomplete', ['add-log'], incomplete)], pending: false });
+    assertBoxes('an incomplete related log is told next to the open one', ['incomplete', 'incomplete']);
+
+    setAllAnalysisWarningsHidden(true);
+    refreshRelatedAlerts('second-log');
+    await answerLast({ alerts: [related('four')], pending: false });
+    assertBoxes('after "hide all" new related alerts start hidden', [], openBoxes());
+    setAllAnalysisWarningsHidden(false);
+
+    const delays = [];
+    refreshRelatedAlerts('second-log');
+    await answerLast({ alerts: [], pending: true });
+    while (timers.length && delays.length < 10) {
+        const timer = timers.pop();
+        delays.push(timer.delay);
+        timer.run();
+        await answerLast({ alerts: [], pending: true });
+    }
+    assert('while a log is analyzed it asks three more times', delays.join() === '3000,6000,12000', delays.join());
+
+    const before = requests.length;
+    refreshRelatedAlerts('');
+    assert('pasted text asks nothing', requests.length === before);
+
+    document.getElementById('summary').textContent =
+        failed === 0 ? `ALL PASS (${passed})` : `${failed} FAILED, ${passed} passed`;
+    document.getElementById('summary').className = failed === 0 ? 'pass' : 'fail';
+})().catch((error) => {
+    document.getElementById('summary').textContent = 'FAILED: ' + error.stack;
+});
+</script>
+</body>
+</html>

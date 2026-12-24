@@ -389,7 +389,7 @@
     <div class="filter-dropdowns">
         {% if not rules_restricted %}
         {# Each option is the link to that owner's rules, with every other filter kept. #}
-        <select id="ownerFilter" autocomplete="off" onchange="window.location = this.value" title="filter by owner">
+        <select id="ownerFilter" autocomplete="off" onchange="openRuleList(this.value)" title="filter by owner">
             {% for value, label in owner_choices %}
             <option value="?filter={{ value|urlencode }}{% if filter_status %}&status={{ filter_status }}{% endif %}{% if filter_match %}&match={{ filter_match }}{% endif %}{% if search_q %}&q={{ search_q|urlencode }}{% endif %}{% if search_mode != 'text' %}&search_mode={{ search_mode }}{% endif %}{% if sort != 'recent' %}&sort={{ sort }}{% endif %}{{ extra_filter_query }}" {% if value == filter_mode %}selected{% endif %}>{{ label }}</option>
             {% endfor %}
@@ -550,25 +550,33 @@
 </div>
 
 <script src="{% static 'js/view_modal.js' %}"></script>
+<script src="{% static 'js/rule_filters.js' %}"></script>
 <script>
 initViewModal();
 
+function openRuleList(url) {
+    const target = new URL(url, window.location);
+    window.location = RuleFilters.withSearchFields(target, document.querySelector('.search-bar'));
+}
+
 function applyFilter(param, value) {
-    const url = new URL(window.location);
-    if (value) {
-        url.searchParams.set(param, value);
-    } else {
-        url.searchParams.delete(param);
-    }
-    // Another list: start on its first page.
-    url.searchParams.delete('page');
-    window.location = url;
+    openRuleList(RuleFilters.withFilter(window.location, param, value));
 }
 
 document.querySelector('.search-mode-select').addEventListener('change', function () {
     const input = document.querySelector('.search-bar input[name="q"]');
     const placeholders = { regex: 'Search rules by regex...', line: 'Paste a log line...', id: 'Rule id, e.g. 27617...' };
     input.placeholder = placeholders[this.value] || 'Search rules...';
+});
+
+window.addEventListener('pageshow', function (event) {
+    const [navigation] = performance.getEntriesByType('navigation');
+    if (RuleFilters.mayRestoreFields(event.persisted, navigation && navigation.type)) {
+        RuleFilters.resetFilters(
+            document.querySelector('.search-bar'),
+            document.querySelectorAll('.filter-dropdowns select'),
+        );
+    }
 });
 </script>
 {% endblock %}

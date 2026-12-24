@@ -236,6 +236,21 @@
         font-size: 12px;
     }
 
+    /* Which related log an alert comes from. */
+    .analysis-warning-source {
+        margin-top: 4px;
+        font-size: 12px;
+    }
+
+    .analysis-warning-source a {
+        color: inherit;
+        text-decoration: none;
+    }
+
+    .analysis-warning-source a:hover {
+        text-decoration: underline;
+    }
+
     /* The right column can be closed so the log gets the whole row. The
        toggles are bare glyphs: » at the far end of the tab row closes it,
        « at the top of the remaining strip opens it again. The splitter goes
@@ -567,6 +582,8 @@ window.logAnalyzerConfig = {
     centralboxSuggestionsUrl: "{% if not is_guest %}{% url 'centralbox_suggestions_api' %}{% endif %}",
     // What other logs of the case say about a line's file; empty for guests.
     caseCorrelationsUrl: "{% if not is_guest %}{% url 'case_correlations_api' %}{% endif %}",
+    // Alerts of the related logs; empty for guests.
+    relatedAlertsUrl: "{% if not is_guest %}{% url 'related_alerts_api' %}{% endif %}",
     // centralbox lookups of correlated hashes from the correlation menu; empty for guests.
     centralboxHashCheckUrl: "{% if not is_guest %}{% url 'centralbox_hash_check_api' %}{% endif %}",
     centralboxFreshStartUrl: "{% if not is_guest %}{% url 'centralbox_fresh_start_api' %}{% endif %}",
@@ -606,6 +623,7 @@ window.logAnalyzerConfig = {
 <script defer src="{% static 'js/correlation_info.js' %}"></script>
 <script defer src="{% static 'js/popup_menu.js' %}"></script>
 <script defer src="{% static 'js/log_analyzer/case_correlations.js' %}"></script>
+<script defer src="{% static 'js/log_analyzer/related_alerts.js' %}"></script>
 <script defer src="{% static 'js/log_analyzer/conflict_wizard.js' %}"></script>
 <script defer src="{% static 'js/rule_highlight.js' %}"></script>
 <script defer src="{% static 'js/rule_form.js' %}"></script>
