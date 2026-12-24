@@ -70,7 +70,11 @@ TARGET_MAX_CHARS = 200
 # Version 9: the rules each analysis credited: log_count on rules, the rule
 # list's unused filter and usage sort, and the `rules` filter of the upload list.
 # Version 10: the rule dry run on given lines (`lines`), with each line's script_error.
-API_VERSION = 10
+# Version 11: alert rules never decide a verdict (status A finds the lines one
+# matched, listed in alert_rule_ids): color_match on rules, placeholders in
+# their descriptions, `alerts` in rule matching, and in the dry run the outcome
+# "alert", untrusted_alert_text and placeholder_warning.
+API_VERSION = 11
 API_VERSION_HEADER = 'X-FenrisHub-Api-Version'
 
 

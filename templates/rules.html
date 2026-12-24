@@ -485,6 +485,7 @@
                 <span class="rule-match-type">{{ rule.get_match_type_display }}</span>
                 {% if rule.whole_log %}<span class="rule-flag" title="evaluated once against the whole log">whole log</span>{% endif %}
                 {% if rule.shows_whole_line_badge %}<span class="rule-flag" title="colors the whole analyzer line">whole line</span>{% endif %}
+                {% if rule.status == "A" and not rule.color_match and not rule.whole_log %}<span class="rule-flag" title="this alert does not color its matches in the analyzer">no color</span>{% endif %}
                 {% if rule.condition_key %}<span class="rule-flag" title="applies only where its conditions on facts hold (see the full editor)">conditional</span>{% endif %}
                 {% if rule.match_unit == "block" %}<span class="rule-flag" title="matches whole blocks: its verdict goes to every line of the block">block</span>{% endif %}
                 <span class="rule-priority" title="priority">p{{ rule.priority }}</span>

@@ -168,8 +168,9 @@ class HighlightResult:
 
     @property
     def has_status(self):
-        """True when FRST rule statuses were applied (the gutter shows letters)."""
-        return any(line.status for line in iter_lines(self))
+        """True when FRST rule statuses were applied (the gutter shows letters)
+        or an alert rule colours a line."""
+        return any(line.status or line.paint for line in iter_lines(self))
 
     @property
     def gutter_ch(self):
@@ -1788,12 +1789,17 @@ def apply_analysis_statuses(result, content, payload):
         if line is not None and tag_rows and isinstance(entry.get('tag_ids'), list):
             # Any line, whatever decided its colour: a line tag needs no status.
             line.tags = tuple(tag_rows[tag_id] for tag_id in entry['tag_ids'] if tag_id in tag_rows)
-        if line is None or status == '?' or line.status:
+        if line is None or line.status or (status == '?' and not entry.get('alert_rule_ids')):
             continue
         paint = (entry.get('css_class') or '').replace('status-', '')
         if paint in ('', 'unknown'):
             paint = _STATUS_PAINT.get(status, '')
-        line.status = status
+        if status == '?':
+            # Only alert rules matched: their colour (none when all of them
+            # turned it off) and reasons, but no verdict.
+            paint = _STATUS_PAINT['A'] if entry.get('paint_base') or entry.get('highlights') else ''
+        else:
+            line.status = status
         line.paint = paint
         reasons = entry.get('reasons')
         if isinstance(reasons, list):
@@ -1891,8 +1897,9 @@ def _line_html(line, tag='span', extra_class='', extra_attrs=''):
             parts.append(f'<span class="{cls}">{_escape(text)}</span>')
         else:
             parts.append(_escape(text))
+    if line.paint:
+        extra_class += f' hl-st-{line.paint}'
     if line.status:
-        extra_class += f' hl-st-{line.paint}' if line.paint else ''
         extra_attrs += f' data-st="{_escape(line.status)}"'
     return (f'<{tag} class="hl-line{extra_class}" id="L{line.no}" data-n="{line.no}"{extra_attrs}>'
             f'{"".join(parts)}</{tag}>')

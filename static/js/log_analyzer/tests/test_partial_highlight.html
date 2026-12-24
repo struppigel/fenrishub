@@ -250,6 +250,18 @@ function shape(spans) {
 })();
 
 // ---------------------------------------------------------------------------
+// verdictIsPartiallyColored: an alert painted over the line changes nothing
+// ---------------------------------------------------------------------------
+(function testVerdictColorsLine() {
+    const entry = (extra) => ({ _baseDominantStatus: 'C', _basePaintBase: { status: 'A', priority: 20 }, ...extra });
+    assert('a full rule under an alert colour is a full rule',
+        verdictIsPartiallyColored(entry({ verdict_colors_line: true })) === false);
+    assert('without a full rule the verdict is partial',
+        verdictIsPartiallyColored(entry({ verdict_colors_line: false })) === true);
+    assert('older analyses go by the line colour', verdictIsPartiallyColored(entry({})) === true);
+})();
+
+// ---------------------------------------------------------------------------
 // Summary
 // ---------------------------------------------------------------------------
 const summary = document.getElementById('summary');

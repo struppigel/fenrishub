@@ -87,12 +87,13 @@ async function answerLast(body, ok = true) {
     assertBoxes('own alerts first, an equal related one is not repeated', ['one', 'two']);
 
     const source = document.querySelector('.analysis-warning-source');
-    assert('the source line names every log',
-        source.textContent === 'from Addition log add-log, Addition log spor-log', source.textContent);
+    const title = source.closest('.analysis-warning-title');
+    assert('the title names every log', title && title.textContent
+        === 'Alert rule matched in Addition log add-log, Addition log spor-log', title && title.textContent);
     const link = source.querySelector('a');
     assert('each log links to its page in a new tab',
         link.getAttribute('href') === '/uploads/add-log/' && link.target === '_blank', link.outerHTML);
-    assert('own alerts have no source line', document.querySelectorAll('.analysis-warning-source').length === 1);
+    assert('own alerts name no log', document.querySelectorAll('.analysis-warning-source').length === 1);
 
     openBoxes()[1].querySelector('.analysis-warning-close').click();
     assertBoxes('x hides a related alert', ['one'], openBoxes());

@@ -101,6 +101,11 @@ class MatchLineTests(TestCase):
         self.assertFalse(conditions.match_line(_line('renpy launcher', status='B', entry_type='runkey')))
         self.assertFalse(conditions.match_line(_line('something else', status='B', entry_type='runkey')))
 
+    def test_status_alert_means_an_alert_rule_matched_whatever_the_verdict(self):
+        conditions = TagConditions(statuses=('A',), lines=True)
+        self.assertTrue(conditions.match_line({**_line('x', status='C'), 'alert_rule_ids': [1]}))
+        self.assertFalse(conditions.match_line({**_line('x', status='C'), 'alert_rule_ids': []}))
+
     def test_flag_off_or_no_condition_matches_no_line(self):
         self.assertFalse(TagConditions(pattern='renpy').match_line(_line('renpy', status='P')))
         self.assertFalse(TagConditions(lines=True).match_line(_line('renpy', status='P')))

@@ -2,7 +2,7 @@
  * ids "rule…"), plus the log type scope picker the analyzer's rule review
  * also uses. The page passes its elements in `els`:
  *   {status, matchType, wholeLog, wholeLogGroup, priority, priorityGroup,
- *    colorWholeLine, colorWholeLineGroup, matchUnit?}
+ *    colorWholeLine, colorWholeLineGroup, colorMatch?, colorMatchGroup?, matchUnit?}
  * and keeps its own wording (labels, help text, placeholders). The editor page
  * also passes {factStatusValue, factGroup, verdictGroups} for recording a
  * fact: a choice in the status dropdown, though a fact is not a status. */
@@ -51,8 +51,26 @@ window.RuleForm = (function () {
         const blockRule = Boolean(els.matchUnit) && els.matchUnit.value === 'block';
         const offered = COLOR_WHOLE_LINE_MATCH_TYPES.includes(els.matchType.value) && !wholeLogActive(els)
             && !isFactMode(els) && !blockRule;
-        els.colorWholeLineGroup.style.display = offered ? '' : 'none';
+        /* An alert rule that colours nothing has no use for it (its choice is kept). */
+        els.colorWholeLineGroup.style.display = offered && !alertColoringOff(els) ? '' : 'none';
         if (!offered) els.colorWholeLine.checked = false;
+    }
+
+    function isAlert(els) {
+        return els.status.value === 'A';
+    }
+
+    function alertColoringOff(els) {
+        return isAlert(els) && Boolean(els.colorMatch) && !els.colorMatch.checked;
+    }
+
+    /* Alert rules always fire and set no status: only they can turn their
+     * colouring off, and their priority only orders the colours. Call after
+     * syncWholeLog, which shows the priority; without colours it is hidden. */
+    function syncColorMatch(els) {
+        const offered = isAlert(els) && !wholeLogActive(els);
+        els.colorMatchGroup.style.display = offered ? '' : 'none';
+        if (offered && alertColoringOff(els)) els.priorityGroup.style.display = 'none';
     }
 
     /* A new match type brings its default priority, until the user picked one. */
@@ -65,10 +83,11 @@ window.RuleForm = (function () {
     }
 
     /* Choosing the highest priority asks first; cancelling restores the
-     * previous value. `onChange` runs after an accepted change. */
-    function bindPriorityConfirm(input, { max, warning, onChange }) {
+     * previous value. `applies` (optional) says whether to ask at all.
+     * `onChange` runs after an accepted change. */
+    function bindPriorityConfirm(input, { max, warning, onChange, applies }) {
         input.addEventListener('change', function () {
-            if (parseInt(this.value, 10) === max && !confirm(warning)) {
+            if (parseInt(this.value, 10) === max && (!applies || applies()) && !confirm(warning)) {
                 this.value = this.dataset.prevValue || '';
                 return;
             }
@@ -287,7 +306,7 @@ window.RuleForm = (function () {
 
     return {
         COLOR_WHOLE_LINE_MATCH_TYPES, ALL_LOG_TYPES,
-        syncWholeLog, wholeLogActive, syncColorWholeLine, syncFactMode, isFactMode, applyDefaultPriority,
+        syncWholeLog, wholeLogActive, syncColorWholeLine, syncColorMatch, isAlert, syncFactMode, isFactMode, applyDefaultPriority,
         bindPriorityConfirm,
         styleScriptTextarea, createLogScopePicker, bindLogScopeDefaults, logScopeLabel, logScopeChoices,
     };

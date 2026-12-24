@@ -29,6 +29,7 @@ from . import frst_extractors as ex
 from .fact_index import FactIndex
 from .forum_names import name_key
 from .models import Fact, UploadedLog
+from .status_types import line_statuses
 from .tagging import attach_rule_tags
 from .upload_utils import get_fresh_cached_analysis
 from .rule_sets import SHARED_RULE_SET_KEY, is_restricted_key, rule_set_label
@@ -277,7 +278,7 @@ class LineSearch:
         if self.statuses:
             text_hits = [
                 hit for hit in text_hits
-                if (entries.get(hit[0]) or {}).get('dominant_status') in self.statuses
+                if hit[0] in entries and not line_statuses(entries[hit[0]]).isdisjoint(self.statuses)
             ]
             if not text_hits:
                 return None
@@ -310,6 +311,7 @@ def serialize_hit(hit, with_verdicts):
         payload.update({
             'status': entry.get('dominant_status', '?') if entry else None,
             'rule_ids': entry.get('rule_ids', []) if entry else [],
+            'alert_rule_ids': entry.get('alert_rule_ids', []) if entry else [],
             'tags': entry.get('_tag_names', []) if entry else [],
             'facts': entry.get('_fact_names', []) if entry else [],
         })

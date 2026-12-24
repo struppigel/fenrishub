@@ -340,7 +340,9 @@ def analyze_line_details_api(request):
         line, rule_set_key=resolve_viewer_rule_set_key(request.user),
         log_type=log_type, block_lines=block_lines, block_entry=block_entry,
     )
-    attach_tags_to_matches(inspection.get('matches'), inspection.get('shadowed_matches'))
+    attach_tags_to_matches(
+        inspection.get('matches'), inspection.get('shadowed_matches'), inspection.get('alert_matches'),
+    )
 
     return JsonResponse(
         {

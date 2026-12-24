@@ -199,7 +199,7 @@
     <p>In the trash, these logs are marked <strong>spam</strong> with the rule's name, and the <strong>spam filter only</strong> filter lists just them. Restoring one removes the mark, analyzes the log and counts it as a false positive of the rule. <strong>apply to existing</strong> moves every live log the enabled rules match to the trash as well, in the background. It never touches logs that were restored from the trash, deletion-protected logs or logs from logged-in helpers. Moderators can restore spam from any channel. The <strong>statistics</strong> tab shows what each rule caught over time and how often a caught log was restored.</p>
 
     <h2 id="analyze">Analyze</h2>
-    <p>This is the heart of the log analysis and Fixlist creation and the original purpose of Fenris. On the left side you see the log. Each line will be categorized into one of 10 verdicts, which have their own color. The legend on the bottom explains the colors and the shorthand for each verdict category. If you click on the legend, the log lines will be filtered to show or not show lines of that category.</p>
+    <p>This is the heart of the log analysis and Fixlist creation and the original purpose of Fenris. On the left side you see the log. Each line will be categorized into one of 9 verdicts, which have their own color. The legend on the bottom explains the colors and the shorthand for each verdict category. If you click on the legend, the log lines will be filtered to show or not show lines of that category. Alerts are in the legend too, but they are not a verdict: <strong>A</strong> counts the lines with an alert, on top of their verdict, and does not filter.</p>
 
     <h3 id="log-line-verdicts">Log line verdicts</h3>
 
@@ -209,7 +209,7 @@
 
     <p><strong>Clean</strong> - these lines are legitimate entries in the log.</p>
 
-    <p><strong>Alert</strong> - these lines create Alerts, which you will see above the log with a description if they trigger. Alerts help us identify general issues in the log that we need to address, e.g. a dying hard disk or multiple enabled antivirus products. Alerts of related logs (other logs in your cases with this log or, without a case, of the same forum user) are shown too, with a link to the log they come from. Only the latest log of each type counts, and never one of the same type as the open log: with an FRST log open you see the alerts of the latest Addition log, but not those of other FRST logs.</p>
+    <p><strong>Alert</strong> - not a verdict. Alert rules create Alerts, which you will see above the log with a description if they trigger. They always trigger when they match, whatever other rules match the line, and the line keeps the verdict of those other rules (or stays unknown). Alerts help us identify general issues in the log that we need to address, e.g. a dying hard disk or multiple enabled antivirus products. Alerts of related logs (other logs in your cases with this log or, without a case, of the same forum user) are shown too, with a link to the log they come from. Only the latest log of each type counts, and never one of the same type as the open log: with an FRST log open you see the alerts of the latest Addition log, but not those of other FRST logs.</p>
 
     <img src="{% static 'images/help/03-analyze-overview.png' %}" alt="Analyzer view with alerts" loading="lazy">
 
@@ -442,7 +442,7 @@
 
     <p><strong>match line / pattern</strong> - the pattern that needs to match, e.g., this might be a regex, substring or a full log line.</p>
 
-    <p>The <strong>description</strong> shows up as explanation if you hover over a matched line, in the log analyzer and on the log page. The description is very important for Alert rules because it contains the Alert text. It is recommended to add a description for PUP too because these require a case-by-case decision.</p>
+    <p>The <strong>description</strong> shows up as explanation if you hover over a matched line, in the log analyzer and on the log page. The description is very important for Alert rules because it contains the Alert text, see <a href="#alert-rules">alert rules</a>. It is recommended to add a description for PUP too because these require a case-by-case decision.</p>
 
     <p>The <strong>advanced options</strong> tab next to <strong>test log lines</strong> holds the rest:</p>
 
@@ -454,9 +454,28 @@
 
     <h3 id="rule-priorities">Rule priorities</h3>
 
-    <p>A line can have only one verdict, but several rules may match on one line. If that happens, the analyzer has to decide which rule comes first to form a verdict based on it. The rule with the highest priority will win in that case. But what happens if there are two or more matching rules with the same priority? In that case, the analyzer chooses the verdict based on verdict precedence, which is the same order as the legend in the analyzer: B &lt; P &lt; C &lt; A &lt; ! &lt; G &lt; S &lt; I &lt; J &lt; ?</p>
+    <p>A line can have only one verdict, but several rules may match on one line. If that happens, the analyzer has to decide which rule comes first to form a verdict based on it. The rule with the highest priority will win in that case. But what happens if there are two or more matching rules with the same priority? In that case, the analyzer chooses the verdict based on verdict precedence, which is the same order as the legend in the analyzer: B &lt; P &lt; C &lt; ! &lt; G &lt; S &lt; I &lt; J &lt; ?</p>
 
     <p>The colors in the log analyzer work a bit differently: every matching rule colors the line, not only the one that decides the verdict. Think of it as painting in layers. The rule with the lowest priority paints first and the rule with the highest priority paints last, on top of everything else. Most rules paint the whole line. Substring, file path and regex rules paint only the text they matched, unless they have "color the whole line" ticked. So a line can show a red substring on top of a yellow line from a lower priority rule. The status badge at the start of the line always shows the verdict. If a line is only partially colored in its verdict, you can still pick that same verdict in the status picker to queue a full rule for the whole line. Picking it again removes the queued rule.</p>
+
+    <h3 id="alert-rules">Alert rules</h3>
+
+    <p>Rules with the status alert do not compete with other rules. If they match, the alert is shown. They never change the verdict of a line and no other rule can hide them. Their priority is only the <strong>coloring order</strong>: it decides whose color is on top. Untick <strong>color the match in the analyzer</strong> if the alert should not color anything. A parsed alert rule matches only the parsed line, not its file path alone.</p>
+
+    <p>The description is the text of the alert. It can show data from the log with placeholders:</p>
+
+    <ul>
+        <li><code>{LINE}</code> - the whole line with the match (all match types)</li>
+        <li><code>{MATCH}</code> - only the matched text (all match types)</li>
+        <li><code>{1}</code>, <code>{2}</code> - a group of the regex by number (regex and script)</li>
+        <li><code>{name}</code> - a named group of the regex, written as <code>(?P&lt;name&gt;...)</code> (regex and script)</li>
+    </ul>
+
+    <p>Example: the regex <code>\\Device\\(?P&lt;disk&gt;Harddisk\d+)</code> with the description <code>Disk {disk} has bad blocks, back up the data.</code> gives "Disk Harddisk0 has bad blocks, back up the data."</p>
+
+    <p>In a script, set <code>groups</code> to a <code>re</code> match, a dict like <code>{"disk": "Harddisk0"}</code> or a list of texts, which are <code>{1}</code>, <code>{2}</code> and so on. A list of matches or dicts counts as several hits.</p>
+
+    <p>If an alert matches several times, or several alert rules have the same description, you still see one alert. Each placeholder then lists the different values that were found, up to 10. A placeholder without a value stays as you wrote it. The preview in the rule editor shows the filled text and warns about placeholders the regex has no group for.</p>
 
     <h3 id="match-types">Match types</h3>
 

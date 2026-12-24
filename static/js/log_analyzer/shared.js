@@ -9,7 +9,8 @@ const EDITABLE_STATUSES = ['B', 'P', 'C', '!', 'G', 'S', 'J', '?'];
 const STATUS_CLASS_MAP = Fenris.status.cssClass;
 const HIDE_CLASS_PREFIX = 'hide-';
 const hiddenStatuses = new Set();
-const ALL_LEGEND_STATUS_CLASSES = Object.values(STATUS_CLASS_MAP);
+// An alert is not a line's status: its legend entry only counts, it hides nothing.
+const ALL_LEGEND_STATUS_CLASSES = Object.values(STATUS_CLASS_MAP).filter((cls) => cls !== STATUS_CLASS_MAP.A);
 const STATUS_LABEL_MAP = Fenris.status.label;
 const STATUS_PRECEDENCE_ORDER = Fenris.status.precedence;
 const MATCH_TYPE_LABEL_MAP = {
@@ -746,13 +747,17 @@ function updateLegendCounts() {
         // summary, and the bulk buttons.
         const cls = STATUS_CLASS_MAP[line.dominant_status] || 'status-unknown';
         counts[cls] = (counts[cls] || 0) + 1;
+        // Lines an alert rule matched, on top of their verdict.
+        if (Array.isArray(line.alert_rule_ids) && line.alert_rule_ids.length) {
+            counts[STATUS_CLASS_MAP.A] = (counts[STATUS_CLASS_MAP.A] || 0) + 1;
+        }
     });
-    document.querySelectorAll('.legend-item[data-status-class]').forEach((item) => {
+    document.querySelectorAll('.legend-item').forEach((item) => {
         const countEl = item.querySelector('.legend-count');
         if (!countEl) {
             return;
         }
-        const cls = item.dataset.statusClass;
+        const cls = item.dataset.statusClass || item.dataset.countClass;
         const count = counts[cls] || 0;
         countEl.textContent = `(${count})`;
     });
@@ -943,6 +948,11 @@ function verdictIsPartiallyColored(entry) {
     }
     if (entry._baseFallbackOnly) {
         return true;
+    }
+    // The server says whether a deciding rule colours the whole line: an alert
+    // or another rule may be painted over it.
+    if (typeof entry.verdict_colors_line === 'boolean') {
+        return !entry.verdict_colors_line;
     }
     const base = entry._basePaintBase;
     return !base || base.status !== status;

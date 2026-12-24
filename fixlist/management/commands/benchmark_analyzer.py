@@ -122,16 +122,14 @@ class Command(BaseCommand):
         matches = {}
         for line in lines:
             if line not in matches:
-                matches[line] = analyzer._collect_effective_and_shadowed_matches_for_line(line, buckets)
+                matches[line] = analyzer._flat_matches(line, buckets)
         match_seconds = time.perf_counter() - start
 
         # Everything _analyze_single_line does besides matching, measured by
         # replaying the matches just computed.
         per_line = []
-        original_collect = analyzer._collect_effective_and_shadowed_matches_for_line
-        analyzer._collect_effective_and_shadowed_matches_for_line = (
-            lambda line, _buckets, exclude_rule_id=None, **_kwargs: matches[line]
-        )
+        original_collect = analyzer._flat_matches
+        analyzer._flat_matches = lambda line, *_args, **_kwargs: matches[line]
         try:
             for run in range(runs + 1):
                 start = time.perf_counter()
@@ -140,7 +138,7 @@ class Command(BaseCommand):
                 if run:  # run 0 is the warm-up
                     per_line.append(time.perf_counter() - start)
         finally:
-            analyzer._collect_effective_and_shadowed_matches_for_line = original_collect
+            analyzer._flat_matches = original_collect
 
         start = time.perf_counter()
         payload = analyzer.analyze_log_text(log.content or '', rule_set)

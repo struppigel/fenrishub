@@ -65,6 +65,7 @@ from .models import (
     UploadedLogAnalysis, sync_stat_line_tag_ids,
 )
 from .rule_sets import SHARED_RULE_SET_KEY, is_restricted_key, split_viewer_key
+from .status_types import line_statuses
 
 logger = logging.getLogger(__name__)
 
@@ -83,8 +84,9 @@ PREVIEW_GROUP_LIMIT = 2000
 
 # Part of every line signature: bumping it makes all stored line matches stale,
 # for a change in how lines are matched. 2: entry types are the line's own
-# parsed entry, no longer the deciding matcher's label.
-LINE_MATCH_VERSION = 2
+# parsed entry, no longer the deciding matcher's label. 3: status A means an
+# alert rule matched the line, whatever its verdict.
+LINE_MATCH_VERSION = 3
 
 # The hardcoded warnings of analyzer._build_log_warnings, each a built-in tag.
 # Migration 0079 seeds them from a frozen copy of this list.
@@ -221,7 +223,7 @@ class TagConditions:
     def match_line(self, line, parsed_entry_type=None):
         """Whether an analysed log line (a payload `lines` entry) meets the conditions.
 
-        Statuses look at the line's verdict and entry types at the line's own
+        Statuses look at the line's verdict (A: an alert rule matched it) and entry types at the line's own
         parsed FRST entry, whatever rule decided it; the regex and exclude
         regex search the line text. The scope only applies to rules.
         `parsed_entry_type` is a callable giving that entry type, so a caller
@@ -229,7 +231,7 @@ class TagConditions:
         """
         if not self.matches_lines:
             return False
-        if self.statuses and line.get('dominant_status') not in self.statuses:
+        if self.statuses and line_statuses(line).isdisjoint(self.statuses):
             return False
         if self.entry_types:
             entry_type = parsed_entry_type() if parsed_entry_type is not None else line_parsed_entry_type(line)
@@ -1069,7 +1071,7 @@ class LineTagMatcher:
                 continue
             candidates = list(self.plain)
             if self.set_items or self.loose:
-                if self.regex_statuses is None or line.get('dominant_status') in self.regex_statuses:
+                if self.regex_statuses is None or line_statuses(line) & self.regex_statuses:
                     candidates.extend(self.loose)
                     if self.regex_set is not None:
                         matched = regex_engine.set_match(self.regex_set, line.get('line') or '')

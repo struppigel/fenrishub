@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<!--
+  Tests for "add remaining as clean" (analysis.js addRemainingAsClean): it queues
+  a clean rule for the parsed unknown lines. Alert rules have no influence on
+  verdicts, so a line only an alert rule matched is unknown like any other.
+
+  Open this file directly in a browser (no build step needed).
+-->
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>analysis.js add remaining as clean tests</title>
+<style>
+  body { font-family: monospace; padding: 16px; background: #1a1a1a; color: #ccc; }
+  .pass { color: #6f9; }
+  .fail { color: #f66; }
+</style>
+</head>
+<body>
+<ul id="results"></ul>
+<div id="summary"></div>
+<script src="../../common.js"></script>
+<script src="../../popup_menu.js"></script>
+<script src="../shared.js"></script>
+<script src="../analysis.js"></script>
+<script>
+let passed = 0;
+let failed = 0;
+function assert(description, condition, detail) {
+    const li = document.createElement('li');
+    li.className = condition ? 'pass' : 'fail';
+    li.textContent = (condition ? '✓ ' : '✗ ') + description + (condition || !detail ? '' : ' - ' + detail);
+    if (condition) passed++; else failed++;
+    document.getElementById('results').appendChild(li);
+}
+
+// Only what gets queued matters here, not the drawing.
+applyPendingOverrides = () => {};
+updateSummary = () => {};
+renderLogLines = () => {};
+scheduleDraftSave = () => {};
+
+const entry = (line, extra) => ({ line, dominant_status: '?', entry_type: 'service', ...extra });
+analyzedLines = attachLineKeys([
+    entry('unknown'),
+    entry('with alert', { alert_rule_ids: [7] }),
+    entry('no alerts', { alert_rule_ids: [] }),
+    entry('malware', { dominant_status: 'B' }),
+    entry('unparsed', { entry_type: '' }),
+]);
+addRemainingAsClean();
+const queued = Array.from(pendingStatusChanges.values()).map((change) => change.line).join('|');
+assert('every parsed unknown line is queued, with or without an alert',
+    queued === 'unknown|with alert|no alerts', queued);
+
+const summary = document.getElementById('summary');
+summary.textContent = passed + ' passed, ' + failed + ' failed';
+summary.style.color = failed === 0 ? '#6f9' : '#f66';
+</script>
+</body>
+</html>

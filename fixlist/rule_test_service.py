@@ -5,7 +5,7 @@ import re
 import time
 
 from . import frst_extractors as ex
-from . import log_layout, regex_engine, script_matcher
+from . import alert_text, log_layout, regex_engine, script_matcher
 from django.core.cache import cache
 from django.db.models import Max
 
@@ -19,6 +19,7 @@ from .analyzer import (
     _current_rules_version,
     _get_cached_fact_buckets,
     _get_cached_rule_buckets,
+    _locate_line_path,
     condition_report,
     conditions_for_specs,
     entry_types_allow,
@@ -438,24 +439,34 @@ def build_wholelog_rule_test_result(
     patterns: list,
     match_type: str,
     log_text: str,
+    alert_description: str = '',
 ) -> dict:
     """Preview a whole-log alert rule against the entire pasted log at once.
 
     Mirrors the analyzer's whole-log path: regex patterns search the full text,
     and script snippets run once with the log bound to the ``log`` variable. The
-    result is a single log-level verdict rather than per-line rows.
+    result is a single log-level verdict rather than per-line rows. With an
+    ``alert_description`` a match also gets the ``alert_text`` it would raise.
     """
+    wanted = alert_text.placeholders(alert_description)
     if match_type == ClassificationRule.MATCH_REGEX:
         ranges = []
+        values = {}
         for pattern in patterns:
-            ranges.extend(regex_engine.match_ranges(_compile_regex(pattern), log_text))
+            compiled = _compile_regex(pattern)
+            ranges.extend(regex_engine.match_ranges(compiled, log_text))
+            if wanted:
+                alert_text.merge(values, alert_text.collect(wanted, match_type, log_text, compiled=compiled))
         merged = _merge_ranges(ranges)
-        return {
+        result = {
             'whole_log': True,
             'log': log_text,
             'matched': bool(merged),
             'match_ranges': merged or None,
         }
+        if merged and alert_description:
+            result['alert_text'] = alert_text.fill(alert_description, values)
+        return result
 
     if match_type == ClassificationRule.MATCH_SCRIPT:
         # One snippet for the whole log (patterns is the single-element script blob).
@@ -469,6 +480,9 @@ def build_wholelog_rule_test_result(
         }
         if error:
             result['script_error'] = error
+        if matched and alert_description:
+            groups = script_matcher.script_groups(code, log_text, var_name='log') if wanted else None
+            result['alert_text'] = alert_text.fill(alert_description, alert_text.script_values(wanted, groups))
         return result
 
     raise ValueError('Whole-log preview supports only regex and script match types.')
@@ -581,6 +595,28 @@ def _match_line(pattern: dict, match_type: str, line: str, features=None) -> dic
     return outcome
 
 
+def _alert_values(pattern: dict, match_type: str, wanted, text: str, features=None, *, block=False) -> dict:
+    """The placeholder values (alert_text.collect) of an alert rule pattern that
+    matched `text`, a line or (`block`) a block's text, as the analyzer reads them."""
+    groups = None
+    if match_type == 'script':
+        groups = script_matcher.script_groups(pattern['script_code'], text, features=features)
+
+    def path_in(line):
+        path = pattern['rule_norm_path']
+        if not block:
+            path = (features.filepath if features is not None else ex.extract_any_frst_path(line)) or path
+        position = _locate_line_path(line, path) if path else None
+        if position is not None:
+            return line[position[0]:position[1]]
+        return None if block else path
+
+    return alert_text.collect(
+        wanted, match_type, text, source_text=pattern['source_text'], compiled=pattern['compiled'],
+        groups=groups, path_in=path_in,
+    )
+
+
 def _line_types_allow(only_entry_types, line: str, features=None) -> bool:
     """Whether a rule restricted to `only_entry_types` may match `line` (its
     parsed types: of `features` when given, e.g. a Spor block's)."""
@@ -678,6 +714,7 @@ def build_rule_test_results(
     log_type=None,
     blocks: bool = False,
     line_inputs=None,
+    alert_description: str = '',
 ) -> dict:
     """Build per-line rule test results for the rules test API.
 
@@ -719,7 +756,14 @@ def build_rule_test_results(
     ``(features, block lines)`` as read in its own log, or None: the stored-log
     scan passes them for Spor lines, which read alone lose their Spor path and
     parsed type.
+
+    An alert rule (``status`` A) fires wherever it matches and leaves the verdict
+    alone: its matched lines have ``alert`` set and, with an
+    ``alert_description``, the ``alert_text`` it raises there. Alert rules
+    that match already are listed apart, in ``existing_alerts``.
     """
+    is_alert = status == ClassificationRule.STATUS_ALERT
+    wanted = alert_text.placeholders(alert_description) if is_alert else frozenset()
     block_rule = match_unit == _BLOCK
     compiled_patterns = [
         _compile_pattern(pattern, status, match_type, match_unit) for pattern in patterns
@@ -788,17 +832,27 @@ def build_rule_test_results(
         result = {'line': line, 'matched': False, 'parsed': None, 'match_ranges': None}
 
         ranges = []
+        alert_values = {}
         if block_rule:
             if block is None and line.strip():
                 features, block = single_block_inputs(line.strip(), line_log_type)
             if block is not None and block_matched(block):
                 result['matched'] = True
                 ranges = [[0, len(line)]]
+                for pattern in compiled_patterns if wanted else ():
+                    if _match_block(pattern, match_type, block):
+                        alert_text.merge(
+                            alert_values, _alert_values(pattern, match_type, wanted, block.text, block=True),
+                        )
         else:
             for pattern in compiled_patterns:
                 outcome = _match_line(pattern, match_type, line, features)
                 if outcome['matched']:
                     result['matched'] = True
+                    if wanted:
+                        alert_text.merge(
+                            alert_values, _alert_values(pattern, match_type, wanted, line, features),
+                        )
                 ranges.extend(outcome['ranges'])
                 if result['parsed'] is None and outcome['parsed'] is not None:
                     result['parsed'] = outcome['parsed']
@@ -820,6 +874,10 @@ def build_rule_test_results(
                 ranges = []
                 result['condition_note'] = f'not applied: {report[1]}'
         result['match_ranges'] = _merge_ranges(ranges) or None
+        if is_alert and result['matched']:
+            result['alert'] = True
+            if alert_description:
+                result['alert_text'] = alert_text.fill(alert_description, alert_values)
 
         # Inspect existing rule matches for this line.
         stripped = (block_lines[0] if blocks and block_lines else line).strip()
@@ -832,6 +890,7 @@ def build_rule_test_results(
             result['existing_status_label'] = STATUS_LABELS.get(inspection['dominant_status'], 'unknown')
             result['existing_matches'] = inspection['matches']
             result['existing_shadowed'] = inspection['shadowed_matches']
+            result['existing_alerts'] = inspection['alert_matches']
 
             # Compute combined status respecting numeric priority.
             # The analyzer picks the highest-priority match group; lower
@@ -840,7 +899,7 @@ def build_rule_test_results(
             existing_priority = inspection.get('effective_priority')
 
             new_rule_shadowed = False
-            if result['matched']:
+            if result['matched'] and not is_alert:
                 if existing_priority is None or new_priority > existing_priority:
                     # No existing matches, or new rule wins on priority.
                     effective_statuses = [status]
@@ -867,6 +926,7 @@ def build_rule_test_results(
             # Detect when new rule matched at the same tier but is outranked by status precedence.
             new_rule_outranked = (
                 result['matched']
+                and not is_alert
                 and not new_rule_shadowed
                 and combined != status
                 and combined != '?'
@@ -881,6 +941,7 @@ def build_rule_test_results(
             result['existing_status_label'] = 'unknown'
             result['existing_matches'] = []
             result['existing_shadowed'] = []
+            result['existing_alerts'] = []
             result['combined_status'] = '?'
             result['combined_status_label'] = 'unknown'
             result['new_rule_priority'] = new_priority
@@ -1082,8 +1143,9 @@ def scan_logs_for_rule_matches(
 
 
 def scan_logs_for_wholelog_matches(patterns: list, match_type: str, logs, *, deadline: float,
-                                   line_check=None) -> dict:
-    """Run a whole-log alert rule over stored logs and list the ones it fires on.
+                                   line_check=None, alert_description: str = '') -> dict:
+    """Run a whole-log alert rule over stored logs and list the ones it fires on,
+    with the ``alert_text`` it raises there (given an ``alert_description``).
     ``line_check`` (see scan_logs_for_rule_matches, index None: the whole log)
     leaves out the logs where the rule's conditions fail or were not checked
     (counted in ``conditions_unchecked_logs``)."""
@@ -1098,7 +1160,7 @@ def scan_logs_for_wholelog_matches(patterns: list, match_type: str, logs, *, dea
             timed_out = True
             break
         logs_scanned += 1
-        result = build_wholelog_rule_test_result(patterns, match_type, content)
+        result = build_wholelog_rule_test_result(patterns, match_type, content, alert_description)
         if result.get('script_error') and script_error is None:
             script_error = result['script_error']
         if result['matched']:
@@ -1107,7 +1169,10 @@ def scan_logs_for_wholelog_matches(patterns: list, match_type: str, logs, *, dea
                 if check == 'unchecked':
                     unchecked_logs += 1
                 continue
-            matched_logs.append({'upload_id': upload_id, 'match_count': len(result['match_ranges'] or [])})
+            row = {'upload_id': upload_id, 'match_count': len(result['match_ranges'] or [])}
+            if 'alert_text' in result:
+                row['alert_text'] = result['alert_text']
+            matched_logs.append(row)
 
     return {
         'whole_log': True,
@@ -1138,6 +1203,8 @@ def _verdict_of(entries) -> str:
 
 def line_outcome(result: dict) -> str:
     """How a candidate rule fares on one matched line of build_rule_test_results."""
+    if result.get('alert'):
+        return 'alert'
     if result.get('new_rule_shadowed'):
         return 'shadowed'
     if result.get('new_rule_outranked'):
@@ -1170,7 +1237,9 @@ def summarize_rule_test(results: list, status: str) -> dict:
             continue
         existing = result.get('existing_status', '?')
         combined = result.get('combined_status', '?')
-        outcome_counts[line_outcome(result)] += 1
+        # 'alert' only appears for alert rules, whose every match has it.
+        outcome = line_outcome(result)
+        outcome_counts[outcome] = outcome_counts.get(outcome, 0) + 1
         if combined != existing:
             key = f'{existing}->{combined}'
             verdict_changes[key] = verdict_changes.get(key, 0) + 1
@@ -1180,13 +1249,14 @@ def summarize_rule_test(results: list, status: str) -> dict:
         effective = result.get('existing_matches') or []
         shadowed = result.get('existing_shadowed') or []
         tier_priority = result.get('existing_priority')
-        new_entry = (result['new_rule_priority'], status)
+        # An alert rule does not compete.
+        new_entries = [] if result.get('alert') else [(result['new_rule_priority'], status)]
         # Every competing match, with the priority it really competes at.
         competing = (
             [(match['id'], (tier_priority, match['status'])) for match in effective]
             + [(match['id'], (_effective_priority_of_match(match), match['status'])) for match in shadowed]
         )
-        verdict_with_all = _verdict_of([entry for _rule_id, entry in competing] + [new_entry])
+        verdict_with_all = _verdict_of([entry for _rule_id, entry in competing] + new_entries)
 
         for match in effective:
             row = rules.get(match['id'])
@@ -1206,7 +1276,7 @@ def summarize_rule_test(results: list, status: str) -> dict:
             row['lines'] += 1
             if match['status'] == existing:
                 row['decided_lines'] += 1
-            without = [entry for rule_id, entry in competing if rule_id != match['id']] + [new_entry]
+            without = [entry for rule_id, entry in competing if rule_id != match['id']] + new_entries
             if _verdict_of(without) == verdict_with_all:
                 row['redundant_lines'] += 1
 

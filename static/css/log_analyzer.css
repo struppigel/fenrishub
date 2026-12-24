@@ -248,6 +248,9 @@ body.clean-cursor-mode .line-text {
 .analysis-warning-message {
     font-size: 12px;
     line-height: 1.4;
+    /* {LINE} in an alert text lists each line on its own. */
+    white-space: pre-line;
+    overflow-wrap: anywhere;
 }
 
 .analysis-warning-details {

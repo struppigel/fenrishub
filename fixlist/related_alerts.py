@@ -6,9 +6,10 @@ related_upload_ids: the viewer's cases with the log, else the same forum
 user's logs) from their cached analyses.
 """
 
+from .alert_text import PLACEHOLDER_RE, placeholders
 from .correlations.scope import SYSTEM_DIFFERENT, related_upload_ids, system_verdicts
 from .log_types import LOG_TYPE_ADDITION, LOG_TYPE_FRST, LOG_TYPE_FRST_AND_ADDITION, is_analyzed_log_type
-from .models import UploadedLog
+from .models import ClassificationRule, UploadedLog
 from .rule_sets import resolve_viewer_rule_set_key
 from .tagging import attach_rule_tags
 from .upload_utils import get_fresh_cached_analysis, schedule_cached_analysis_refresh
@@ -46,13 +47,74 @@ def alert_source_logs(uploaded_log, user):
     return chosen
 
 
+def _fits(template, text):
+    """Whether `text` can be `template` with its placeholders filled: the
+    parts around them, in their order."""
+    parts = PLACEHOLDER_RE.split(template)[::2]
+    first, last = parts[0], parts[-1]
+    if not text.startswith(first) or not text.endswith(last):
+        return False
+    position, end = len(first), len(text) - len(last)
+    for part in parts[1:-1]:
+        found = text.find(part, position, max(end, 0))
+        if found == -1:
+            return False
+        position = found + len(part)
+    return position <= end
+
+
+def _with_current_texts(found):
+    """(`found`, outdated logs): `found` ([(log, warning)]) with each alert
+    rule's text as it is now.
+
+    A saved analysis keeps the text of the day it was made, and editing a rule
+    leaves saved analyses in place. Rules that shared a text and no longer do
+    become one warning each; a rule that is gone, disabled or no longer an
+    alert gives none. Built-in warnings (no rules) stay.
+
+    The values of placeholders (alert_text) are only known to an analysis: a
+    saved text that no longer fits such a description is kept for now, and its
+    log is outdated."""
+    rule_ids = {pk for _log, warning in found for pk in warning.get('rule_ids') or []}
+    templates = {}
+    if rule_ids:
+        rules = ClassificationRule.objects.filter(
+            pk__in=rule_ids, is_enabled=True, status=ClassificationRule.STATUS_ALERT,
+        ).values_list('pk', 'description', 'source_text')
+        for pk, description, source_text in rules:
+            # As the analyzer words them (analyzer._alert_of): a pattern shown
+            # for want of a description has no placeholders.
+            description = (description or '').strip()
+            templates[pk] = (description or (source_text or '').strip(), bool(placeholders(description)))
+    result, outdated = [], {}
+    for log, warning in found:
+        if not warning.get('rule_ids'):
+            result.append((log, warning))
+            continue
+        ids_by_text = {}
+        for pk in warning['rule_ids']:
+            if pk not in templates:
+                continue
+            text, has_placeholders = templates[pk]
+            if has_placeholders:
+                saved = warning.get('message') or ''
+                if not _fits(text, saved):
+                    outdated[log.pk] = log
+                text = saved
+            if text:
+                ids_by_text.setdefault(text, []).append(pk)
+        result.extend((log, {**warning, 'message': text, 'rule_ids': ids}) for text, ids in ids_by_text.items())
+    return result, list(outdated.values())
+
+
 def related_alerts(uploaded_log, user):
     """(alerts, pending): the alerts of the related logs, equal ones merged,
     as {code, title, message, details, tag_ids, sources: [{upload_id, log_type}]}.
 
     Read from the analyses under the viewer's own rule set key, never another
     one (training helpers, turned off statuses). A log without a usable
-    analysis is analyzed in the background; `pending` says one is missing."""
+    analysis, or with an outdated alert text, is analyzed in the background;
+    `pending` says to ask again."""
     rule_set_key = resolve_viewer_rule_set_key(user)
     pending = False
     found = []
@@ -65,6 +127,10 @@ def related_alerts(uploaded_log, user):
             pending = True
             continue
         found.extend((log, warning) for warning in payload.get('warnings') or [])
+    found, outdated = _with_current_texts(found)
+    for log in outdated:
+        schedule_cached_analysis_refresh(log, rule_set_key, force=True)
+        pending = True
     if not found:
         return [], pending
 

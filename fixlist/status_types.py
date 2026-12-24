@@ -49,6 +49,16 @@ STATUS_PAINT = {
 }
 
 
+def line_statuses(entry) -> set:
+    """The statuses an analyzed line (a payload `lines` entry) is found by: its
+    verdict, and `A` when an alert rule matched it. Alerts never are the verdict,
+    so whatever filters lines by status asks this."""
+    statuses = {entry.get('dominant_status') or '?'}
+    if entry.get('alert_rule_ids'):
+        statuses.add('A')
+    return statuses
+
+
 def precedence_rank(code: str) -> int:
     """Position of ``code`` in STATUS_PRECEDENCE (0 = strongest); unknown codes rank last."""
     index = STATUS_PRECEDENCE.find(code) if code else -1

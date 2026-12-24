@@ -335,6 +335,7 @@ class ClassificationRuleAdmin(admin.ModelAdmin):
                     'source_name',
                     'is_enabled',
                     'color_whole_line',
+                    'color_match',
                     'match_unit',
                     'only_entry_types',
                 )

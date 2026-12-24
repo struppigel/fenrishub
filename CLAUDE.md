@@ -74,6 +74,12 @@ Every rule has a numeric priority (0-20, default by match type: exact 19, parsed
 substring 7, regex/script 3). The highest priority on a line decides; lower ones are shadowed.
 Within it, status precedence: B > P > C > ! > G > S > I > J > ?
 
+Alert rules (`A`) are special: they fire wherever they match, never decide or shadow a verdict, and have
+no path fallback. Their priority only orders the colours (`color_match` False: none). A line's `rule_ids`
+are its deciding rules plus its `alert_rule_ids`; status filters go through `status_types.line_statuses`
+(the verdict, plus `A`). `alert_text.py` fills placeholders in their description (`{LINE}`, `{MATCH}`,
+`{1}`, `{name}`; a script sets `groups`) and one warning per description lists the values of all matches.
+
 A rule matches a line or a block (`match_unit`; blocks from `log_layout.layout`: a Spor item and its
 indented lines, an FRST Search file entry, an Addition event). A block rule tests the block's lines joined
 by "\n" (regex `^`/`$` per line); its match is added to every line of the block and competes there by

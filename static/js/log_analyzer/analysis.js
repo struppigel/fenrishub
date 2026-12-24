@@ -416,6 +416,8 @@ function renderLineInspector(detailsPayload, entry) {
         : {};
     const effectiveMatches = Array.isArray(inspection.matches) ? inspection.matches : [];
     const shadowedMatches = Array.isArray(inspection.shadowed_matches) ? inspection.shadowed_matches : [];
+    // Alert rules fire whatever else matches and leave the status alone.
+    const alertMatches = Array.isArray(inspection.alert_matches) ? inspection.alert_matches : [];
 
     const summaryEl = document.getElementById('lineInspectorSummary');
     const sourceEl = document.getElementById('lineInspectorSource');
@@ -432,6 +434,7 @@ function renderLineInspector(detailsPayload, entry) {
             ` (${STATUS_LABEL_MAP[dominantStatus] || 'unknown'}), ` +
             `matcher: ${effectiveMatcher}, ` +
             `matches: ${effectiveMatches.length + shadowedMatches.length}`
+            + (alertMatches.length ? `, alerts: ${alertMatches.length}` : '')
             + (Array.isArray(inspection.conditional_matches) && inspection.conditional_matches.length
                 ? `, conditional: ${inspection.conditional_matches.length}` : ''),
         ));
@@ -503,6 +506,7 @@ function renderLineInspector(detailsPayload, entry) {
         // line's reasons say whether they applied.
         const conditionalMatches = Array.isArray(inspection.conditional_matches) ? inspection.conditional_matches : [];
         const allMatches = [
+            ...alertMatches.map((match) => ({ ...match, _scope: 'alert' })),
             ...effectiveMatches.map((match) => ({ ...match, _scope: 'effective' })),
             ...shadowedMatches.map((match) => ({ ...match, _scope: 'shadowed' })),
             ...conditionalMatches.map((match) => ({ ...match, _scope: 'conditional' })),
@@ -533,16 +537,17 @@ function renderLineInspector(detailsPayload, entry) {
                         `${condition.require ? 'requires' : 'forbids'} ${condition.is_tag ? 'tag ' : ''}"${condition.fact}" (${condition.scope})`
                     ).join(' and ') + ' (see the line\'s reasons)'
                     : '';
-                const priorityText = (match.priority !== undefined && match.priority !== null)
+                const priorityText = (match._scope !== 'alert' && match.priority !== undefined && match.priority !== null)
                     ? ` | priority: ${match.priority}`
                     : '';
                 const reasonText = match.reason ? ` | reason: ${match.reason}` : '';
+                const alertText = match._scope === 'alert' && match.alert_text ? ` | text: ${match.alert_text}` : '';
                 const ownerText = ` | owner: ${match.owner_username || '—'}`;
                 item.appendChild(document.createTextNode(`${scopeLabel} | `));
                 item.appendChild(buildStatusSymbolNode(match.status));
                 item.appendChild(document.createTextNode(
                     ` (${STATUS_LABEL_MAP[match.status] || 'unknown'}) | ` +
-                    `${match.match_type}${priorityText}${matcherText} | ${match.source_text}${reasonText}${ownerText}${conditionsText}`,
+                    `${match.match_type}${priorityText}${matcherText} | ${match.source_text}${reasonText}${alertText}${ownerText}${conditionsText}`,
                 ));
                 // The rule's tags. A shadowed rule's tags do not reach the line.
                 (Array.isArray(match.tags) ? match.tags : []).forEach((tag) => {
@@ -660,11 +665,11 @@ function scrollToAnalyzedLine(index) {
     return true;
 }
 
-// "from Addition log <id>, Spor log <id>", each ID linking to its log page.
-function buildWarningSourceLine(sources) {
-    const line = document.createElement('div');
+// " in Addition log <id>, Spor log <id>" for the title, each ID linking to its log page.
+function buildWarningSource(sources) {
+    const line = document.createElement('span');
     line.className = 'analysis-warning-source';
-    line.appendChild(document.createTextNode('from '));
+    line.appendChild(document.createTextNode(' in '));
     sources.forEach((source, index) => {
         if (index > 0) line.appendChild(document.createTextNode(', '));
         line.appendChild(document.createTextNode(source.log_type ? `${source.log_type} log ` : 'log '));
@@ -694,6 +699,10 @@ function buildWarningElement(warning) {
     const titleElement = document.createElement('div');
     titleElement.className = 'analysis-warning-title';
     titleElement.textContent = titleText;
+    // An alert of related logs (related_alerts.js) names them.
+    if (Array.isArray(warning.sources) && warning.sources.length > 0) {
+        titleElement.appendChild(buildWarningSource(warning.sources));
+    }
 
     const closeButton = document.createElement('button');
     closeButton.type = 'button';
@@ -741,11 +750,6 @@ function buildWarningElement(warning) {
             detailsList.appendChild(detailItem);
         });
         warningElement.appendChild(detailsList);
-    }
-
-    // An alert of related logs (related_alerts.js) names them.
-    if (Array.isArray(warning.sources) && warning.sources.length > 0) {
-        warningElement.appendChild(buildWarningSourceLine(warning.sources));
     }
 
     // Speeches and snippets suggested for this warning: those triggered by
@@ -966,8 +970,8 @@ function openStatusPicker(anchor, index) {
     if (!entry) {
         return;
     }
-    if (['I', 'A'].includes(entry._baseDominantStatus || entry.dominant_status)) {
-        alert('Informational and alert lines cannot be edited.');
+    if ((entry._baseDominantStatus || entry.dominant_status) === 'I') {
+        alert('Informational lines cannot be edited.');
         return;
     }
 
@@ -1031,8 +1035,8 @@ async function saveStatusSelection(index, newStatus) {
         closeStatusPicker();
         return;
     }
-    if (['I', 'A'].includes(baseStatus)) {
-        alert('Informational and alert lines cannot be edited.');
+    if (baseStatus === 'I') {
+        alert('Informational lines cannot be edited.');
         closeStatusPicker();
         return;
     }

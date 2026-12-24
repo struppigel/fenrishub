@@ -38,6 +38,7 @@ from django.db.models.functions import Cast
 from django.http import JsonResponse
 from django.urls import reverse
 
+from .. import alert_text
 from .. import frst_extractors as ex
 from ..analyzer import _get_cached_rule_buckets, evaluate_regex_pattern, inspect_line_matches
 from ..api_line_search import (
@@ -76,7 +77,7 @@ from ..models import (
 from ..rule_sets import resolve_user_rule_set_key, rule_set_label
 from ..rule_sorts import RULE_SORTS, sort_rules
 from ..rule_usage import attach_log_counts, logs_deciding_rules, without_hits
-from ..status_types import STATUS_LABELS, VALID_STATUSES
+from ..status_types import STATUS_LABELS, VALID_STATUSES, line_statuses
 from ..rule_test_service import (
     CachedFactCheck,
     build_rule_test_results,
@@ -489,9 +490,21 @@ _non_blank_line_numbers = non_blank_line_numbers
 # The keys of a line in get_analysis (_compact_line); `fields` picks among them.
 LINE_FIELDS = (
     'n', 'text', 'status', 'status_label', 'status_codes', 'entry_type', 'matcher', 'reasons',
-    'components', 'dates', 'fixlist_replacement', 'rule_ids', 'tag_ids', 'tags', 'fact_ids', 'facts',
+    'components', 'dates', 'fixlist_replacement', 'rule_ids', 'alert_rule_ids', 'tag_ids', 'tags', 'fact_ids', 'facts',
     'correlation',
 )
+
+
+def _warning_rows(warnings):
+    """The warnings of an analysis; an alert text quoting the log (placeholders)
+    is `untrusted_message` instead of `message`."""
+    rows = []
+    for warning in warnings:
+        row = dict(warning)
+        if row.pop('quotes_log', False):
+            row['untrusted_message'] = row.pop('message')
+        rows.append(row)
+    return rows
 
 
 def _compact_line(number, entry, tag_names, fact_ids, fact_names):
@@ -513,8 +526,10 @@ def _compact_line(number, entry, tag_names, fact_ids, fact_names):
         'components': entry.get('components', {}),
         'dates': entry.get('dates', []),
         'fixlist_replacement': entry.get('fixlist_replacement'),
-        # The rules that decided the line; get_rule reads one.
+        # The rules that decided the line and the alert rules that matched it
+        # (the latter listed apart too); get_rule reads one.
         'rule_ids': entry.get('rule_ids', []),
+        'alert_rule_ids': entry.get('alert_rule_ids', []),
         # Rule tags of the rules that decided the line (see rule_tags).
         'tag_ids': tag_ids,
         'tags': [tag_names[tag_id] for tag_id in tag_ids if tag_id in tag_names],
@@ -787,7 +802,7 @@ def api_upload_analysis(request, upload_id):
     lines = [
         _compact_line(number, entry, tag_names, facts_by_line.get(index, ()), fact_names)
         for index, (number, entry) in enumerate(numbered)
-        if (not statuses or entry.get('dominant_status') in statuses)
+        if (not statuses or not line_statuses(entry).isdisjoint(statuses))
         and (not wanted_tags or wanted_tags.intersection(entry.get('tag_ids', [])))
         and (not wanted_facts or wanted_facts.intersection(facts_by_line.get(index, ())))
         and (not only_correlated or (entry.get('line') or '').strip() in correlated_texts)
@@ -814,7 +829,7 @@ def api_upload_analysis(request, upload_id):
         payload.update({
             'status_legend': STATUS_LABELS,
             'summary': analysis.get('summary', {}),
-            'warnings': analysis.get('warnings', []),
+            'warnings': _warning_rows(analysis.get('warnings', [])),
             'rule_tags': analysis.get('rule_tags', []),
             'facts': _found_facts(analysis, [number for number, _entry in numbered]),
         })
@@ -1775,6 +1790,7 @@ def _rule_detail(rule):
     return {
         **_rule_list_row(rule),
         'color_whole_line': rule.color_whole_line,
+        'color_match': rule.color_match,
         'conditions': _rule_conditions(rule),
         'source_name': rule.source_name,
         'created_at': _iso(rule.created_at),
@@ -2028,7 +2044,7 @@ def api_snippet_update(request, snippet_id):
 
 
 RULE_STRING_FIELDS = ('status', 'match_type', 'source_text', 'description')
-RULE_BOOL_FIELDS = ('is_enabled', 'whole_log', 'color_whole_line')
+RULE_BOOL_FIELDS = ('is_enabled', 'whole_log', 'color_whole_line', 'color_match')
 RULE_MATCH_UNITS = (ClassificationRule.MATCH_UNIT_LINE, ClassificationRule.MATCH_UNIT_BLOCK)
 
 
@@ -2131,12 +2147,18 @@ def _regex_check(match_type, patterns):
     return warnings, None
 
 
+def _placeholder_warnings(status, description, match_type, patterns) -> list:
+    """What to know about placeholders in an alert rule's description it can never fill."""
+    warning = alert_text.placeholder_warning(status, description, match_type, patterns)
+    return [warning] if warning else []
+
+
 @api_token_required('api_v1_rule_create', write=True)
 def api_rule_create(request):
     """Create rules owned by the caller, as the add-rule page does: one per line of source_text.
 
     Body: {status, match_type, source_text, description?, priority?, whole_log?,
-    color_whole_line?, tag_ids?, log_types?, conditions?, only_entry_types?,
+    color_whole_line?, color_match?, tag_ids?, log_types?, conditions?, only_entry_types?,
     match_unit?}. Without tag_ids the auto-apply tags decide. match_unit
     "block" makes block rules (one per block of source_text, blocks separated
     by blank lines; apply_to_block: true is read as that too).
@@ -2162,6 +2184,9 @@ def api_rule_create(request):
     warnings, message = _regex_check(fields['match_type'], patterns)
     if message:
         return _error(message)
+    warnings += _placeholder_warnings(
+        fields['status'], fields.get('description', ''), fields['match_type'], patterns,
+    )
     created, skipped, message = create_rules(
         request.user,
         status=fields['status'],
@@ -2171,6 +2196,7 @@ def api_rule_create(request):
         raw_priority=fields.get('priority', ''),
         whole_log=fields.get('whole_log', False),
         color_whole_line=fields.get('color_whole_line', False),
+        color_match=fields.get('color_match', True),
         tag_ids=fields.get('tag_ids'),
         source_name=f'api:{request.user.username}',
         log_scope=fields.get('log_scope'),
@@ -2199,7 +2225,7 @@ def api_rule_update(request, rule_id):
     """Change a rule, as the rule editor does; fields left out keep their values.
 
     Body: any of {status, match_type, source_text, description, is_enabled,
-    whole_log, color_whole_line, priority, tag_ids, log_types, conditions,
+    whole_log, color_whole_line, color_match, priority, tag_ids, log_types, conditions,
     only_entry_types, match_unit}. tag_ids replaces the rule's tags;
     log_types is "all" or a list of log type names; conditions replaces the
     rule's conditions ([] removes them). A superuser may change any helper's
@@ -2223,6 +2249,9 @@ def api_rule_update(request, rule_id):
     warnings, message = _regex_check(form['match_type'], [form['source_text']])
     if message:
         return _error(message)
+    warnings += _placeholder_warnings(
+        form['status'], form['description'], form['match_type'], [form['source_text']],
+    )
     message = _apply_rule_edit(rule, form, request.user)
     if message:
         return _error(message)
@@ -2643,6 +2672,8 @@ def _rule_test_sample_row(result, entry):
         'new_status': result.get('combined_status', '?'),
         'outcome': line_outcome(result),
     }
+    if result.get('alert_text'):
+        row['untrusted_alert_text'] = result['alert_text']
     if result.get('parsed'):
         row['parsed'] = result['parsed']
     if result.get('script_error'):
@@ -2687,9 +2718,11 @@ def _rule_test_on_lines(payload, rule, user):
     response = {'rule': _rule_test_rule_summary(rule), 'rule_set': rule_set_label(resolve_user_rule_set_key(user))}
     if rule['whole_log']:
         response['matched'] = bool(result.get('matched'))
-        for key in ('script_error', 'condition_note', 'regex_warnings'):
+        for key in ('script_error', 'condition_note', 'regex_warnings', 'placeholder_warning'):
             if result.get(key):
                 response[key] = result[key]
+        if response['matched'] and result.get('alert_text'):
+            response['untrusted_alert_text'] = result['alert_text']
         return JsonResponse(response)
     rows = []
     for item in result['results']:
@@ -2704,12 +2737,15 @@ def _rule_test_on_lines(payload, rule, user):
         for key in ('parsed', 'script_error', 'condition_note'):
             if item.get(key):
                 row[key] = item[key]
+        if item.get('alert_text'):
+            row['untrusted_alert_text'] = item['alert_text']
         rows.append(row)
     response['lines'] = rows
     response['matched_lines'] = sum(1 for row in rows if row['matched'])
     response['script_errors'] = sum(1 for row in rows if 'script_error' in row)
-    if result.get('regex_warnings'):
-        response['regex_warnings'] = result['regex_warnings']
+    for key in ('regex_warnings', 'placeholder_warning'):
+        if result.get(key):
+            response[key] = result[key]
     return JsonResponse(response)
 
 
@@ -2803,13 +2839,19 @@ def api_rule_test(request):
     }
     if dedupe:
         response['duplicates_hidden'] = len(hidden)
+    alert_description = rule['description'] if status == ClassificationRule.STATUS_ALERT else ''
+    for warning in _placeholder_warnings(status, rule['description'], match_type, patterns):
+        response['placeholder_warning'] = warning
 
     try:
         if rule['whole_log']:
             scan = scan_logs_for_wholelog_matches(
                 patterns, match_type, _rule_test_corpus(scope_pks, hidden, None, fact_check=fact_check),
-                deadline=deadline, line_check=fact_check,
+                deadline=deadline, line_check=fact_check, alert_description=alert_description,
             )
+            for row in scan['logs']:
+                if 'alert_text' in row:
+                    row['untrusted_alert_text'] = row.pop('alert_text')
             if fact_check is not None:
                 fact_check.save()
             response.update(scan)
@@ -2839,6 +2881,7 @@ def api_rule_test(request):
             buckets=_get_cached_rule_buckets(rule_set_key),
             line_log_types=_first_log_types(matches, log_type_by_upload),
             line_inputs=[entry.get('line_inputs') for entry in matches],
+            alert_description=alert_description,
             only_entry_types=rule['only_entry_types'],
             match_unit=rule['match_unit'],
             blocks=rule['match_unit'] == ClassificationRule.MATCH_UNIT_BLOCK,
@@ -2931,7 +2974,8 @@ def api_rule_match(request):
     Body: {lines: [...], include_shadowed?}. For each line: its verdict, the
     winning priority tier (`winning`, each rule with `decides` when its status
     is the verdict) and the lower tiers it shadows (`shadowed`), plus the
-    line's parsed FRST entry. Whole-log alert rules and disabled rules never
+    line's parsed FRST entry. Alert rules that match fire whatever wins and are
+    listed apart (`alerts`, with the text they raise). Whole-log alert rules and disabled rules never
     match a line, so they are not listed. Rules with conditions on facts that
     match the line too are listed apart (`conditional`, with their
     conditions): whether those hold depends on the rest of the log, so they are
@@ -2964,6 +3008,7 @@ def api_rule_match(request):
         inspection = inspect_line_matches(line, buckets=buckets)
         attach_tags_to_matches(
             inspection['matches'], inspection.get('shadowed_matches'), inspection.get('conditional_matches'),
+            inspection['alert_matches'],
         )
         verdict = inspection['dominant_status']
         winning = []
@@ -2982,6 +3027,11 @@ def api_rule_match(request):
         }
         if include_shadowed:
             result['shadowed'] = [_match_row(match) for match in inspection.get('shadowed_matches', [])]
+        if inspection['alert_matches']:
+            result['alerts'] = [
+                {**_match_row(match), 'untrusted_alert_text': match['alert_text']}
+                for match in inspection['alert_matches']
+            ]
         if inspection.get('conditional_matches'):
             result['conditional'] = [
                 {

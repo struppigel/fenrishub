@@ -87,12 +87,17 @@ def _refresh_lock_key(upload_pk: int, rule_set_key: str) -> str:
     return f'analysis-refresh:{upload_pk}:{rule_set_key}'
 
 
-def _refresh_cached_analysis_in_thread(upload_pk: int, rule_set_key: str) -> None:
+def _refresh_cached_analysis_in_thread(upload_pk: int, rule_set_key: str, force: bool = False) -> None:
     from django.core.cache import cache
 
     try:
         upload = UploadedLog.objects.get(pk=upload_pk)
-        get_or_compute_upload_analysis(upload, rule_set_key)
+        if force:
+            store_cached_analysis(
+                upload, rule_set_key, analyze_log_text(upload.content, rule_set_key, upload.log_type),
+            )
+        else:
+            get_or_compute_upload_analysis(upload, rule_set_key)
         # Done: a rescan may drop the row again before the lock runs out. After
         # a failure it stays, so page loads do not repeat it at once.
         if get_fresh_cached_analysis(upload, rule_set_key) is not None:
@@ -101,10 +106,11 @@ def _refresh_cached_analysis_in_thread(upload_pk: int, rule_set_key: str) -> Non
         logger.exception('Background analysis cache refresh failed (upload_pk=%s)', upload_pk)
 
 
-def schedule_cached_analysis_refresh(upload: UploadedLog, rule_set_key: str) -> bool:
+def schedule_cached_analysis_refresh(upload: UploadedLog, rule_set_key: str, force: bool = False) -> bool:
     """Re-run the analyzer for (upload, rule set) off the request thread and
     cache the result, e.g. when the cached payload predates the current
     analyzer format. Only the cache row is written, never the count_* stats.
+    A usable cached payload is kept unless `force` is set (rules changed since).
     A short cache lock keeps repeated page loads from starting duplicate runs.
     Returns True when a refresh was started."""
     from django.core.cache import cache
@@ -112,9 +118,11 @@ def schedule_cached_analysis_refresh(upload: UploadedLog, rule_set_key: str) -> 
     if not cache.add(_refresh_lock_key(upload.pk, rule_set_key), 1, timeout=300):
         return False
     if getattr(settings, 'TESTING', False):
-        _refresh_cached_analysis_in_thread(upload.pk, rule_set_key)
+        _refresh_cached_analysis_in_thread(upload.pk, rule_set_key, force)
         return True
-    background.start(_refresh_cached_analysis_in_thread, upload.pk, rule_set_key, name=f'analysis-refresh-{upload.pk}')
+    background.start(
+        _refresh_cached_analysis_in_thread, upload.pk, rule_set_key, force, name=f'analysis-refresh-{upload.pk}',
+    )
     return True
 
 

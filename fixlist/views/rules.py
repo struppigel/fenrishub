@@ -21,7 +21,7 @@ from django.db import transaction
 from django.db.models import Q, Case, Exists, OuterRef, When
 from django.db.models.functions import Lower
 
-from .. import frst_extractors, regex_engine, script_matcher, spor_extractors
+from .. import alert_text, frst_extractors, regex_engine, script_matcher, spor_extractors
 from ..log_layout import normalize_block_text
 from ..analyzer import (
     parse_rule_line, inspect_line_matches, VALID_STATUSES,
@@ -177,6 +177,12 @@ def _color_whole_line_for(color_whole_line: bool, match_type: str,
         and match_type in ClassificationRule.COLOR_WHOLE_LINE_MATCH_TYPES
         and match_unit != ClassificationRule.MATCH_UNIT_BLOCK
     )
+
+
+def _color_match_for(color_match: bool | None, status: str) -> bool:
+    """Only an alert rule can turn its colouring off: every other rule's colour
+    shows the verdict. None (no choice made): on."""
+    return color_match is None or bool(color_match) or status != ClassificationRule.STATUS_ALERT
 
 
 def _script_rule_error(match_type: str, source_text: str, user, whole_log: bool = False) -> str | None:
@@ -343,6 +349,14 @@ def _match_unit_from_post(request):
     return ClassificationRule.MATCH_UNIT_BLOCK if value == ClassificationRule.MATCH_UNIT_BLOCK else ClassificationRule.MATCH_UNIT_LINE
 
 
+def _color_match_from_post(request) -> bool | None:
+    """The colouring choice of an alert rule. An unticked checkbox is absent from
+    a POST, so the form says that it has one; None for a form without it."""
+    if 'color_match_present' not in request.POST:
+        return None
+    return request.POST.get('color_match') == 'on'
+
+
 def _rule_form_from_post(request) -> dict:
     """Read the shared rule-form fields out of a POST."""
     log_scope, log_scope_error = _log_scope_from_post(request)
@@ -364,6 +378,7 @@ def _rule_form_from_post(request) -> dict:
         'is_enabled': request.POST.get('is_enabled') == 'on',
         'whole_log': request.POST.get('whole_log') == 'on',
         'color_whole_line': request.POST.get('color_whole_line') == 'on',
+        'color_match': _color_match_from_post(request),
         'match_unit': _match_unit_from_post(request),
         # Kept as a string: the template selects an option with `form_priority == value`
         # against the str-keyed `_priority_choices()`, and an int would never compare
@@ -391,6 +406,7 @@ def _rule_form_from_rule(rule) -> dict:
         'is_enabled': rule.is_enabled,
         'whole_log': rule.whole_log,
         'color_whole_line': rule.color_whole_line,
+        'color_match': rule.color_match,
         'match_unit': rule.match_unit,
         'priority': '' if rule.priority is None else str(rule.priority),
     }
@@ -621,6 +637,8 @@ def _apply_rule_edit(rule, form: dict, user) -> str | None:
     rule.priority = priority
     rule.whole_log = form['whole_log']
     rule.color_whole_line = _color_whole_line_for(form['color_whole_line'], form['match_type'], match_unit)
+    color_match = form.get('color_match')
+    rule.color_match = _color_match_for(rule.color_match if color_match is None else color_match, form['status'])
     rule.match_unit = match_unit
     if form.get('only_entry_types') is not None:
         rule.only_entry_types = list(form['only_entry_types'])
@@ -646,7 +664,7 @@ def _apply_rule_edit(rule, form: dict, user) -> str | None:
         with transaction.atomic():
             rule.save(update_fields=[
                 'status', 'match_type', 'source_text', 'description', 'is_enabled', 'priority',
-                'whole_log', 'color_whole_line', 'match_unit', 'only_entry_types', *scope_fields, *REPARSE_FIELDS,
+                'whole_log', 'color_whole_line', 'color_match', 'match_unit', 'only_entry_types', *scope_fields, *REPARSE_FIELDS,
                 'condition_key', 'updated_at',
             ])
             if conditions_changed:
@@ -716,6 +734,10 @@ def _rule_form_context(user, form: dict, *, editing: bool, return_q: str = '', r
         'form_priority': form['priority'],
         'form_whole_log': form['whole_log'],
         'form_color_whole_line': form['color_whole_line'],
+        # None (a POST without the choice): the rule's own.
+        'form_color_match': (
+            form.get('color_match') if form.get('color_match') is not None else getattr(rule, 'color_match', True)
+        ),
         # None (a POST without the choice): the rule's own.
         'form_match_unit': (
             form.get('match_unit') if form.get('match_unit') is not None
@@ -834,6 +856,7 @@ def rules_view(request):
                 raw_priority=request.POST.get('priority', '').strip(),
                 whole_log=request.POST.get('whole_log') == 'on',
                 color_whole_line=request.POST.get('color_whole_line') == 'on',
+                color_match=_color_match_from_post(request),
                 tag_ids=_tag_ids_from_post(request),
                 source_name=f'web-rules:{request.user.username}',
                 log_scope=log_scope,
@@ -1001,7 +1024,7 @@ def rules_view(request):
             inspection = inspect_line_matches(search_q, rule_set_key=line_key)
             ordered_ids = []
             seen = set()
-            for m in inspection['matches'] + inspection.get('shadowed_matches', []):
+            for m in inspection['matches'] + inspection['shadowed_matches'] + inspection['alert_matches']:
                 if m['id'] not in seen:
                     ordered_ids.append(m['id'])
                     seen.add(m['id'])
@@ -1142,7 +1165,7 @@ class _MixedRules:
 def create_rules(user, *, status, match_type, source_text, description='', raw_priority='',
                  whole_log=False, color_whole_line=False, tag_ids=None, source_name='',
                  log_scope=None, conditions=None, match_unit=ClassificationRule.MATCH_UNIT_LINE,
-                 only_entry_types=None, log_scope_default=False):
+                 only_entry_types=None, log_scope_default=False, color_match=True):
     """Validate and create rules for `user`, one per line of `source_text` (a script rule stays one).
 
     Returns ``(created, skipped, error)``: the new rules, the patterns skipped
@@ -1217,6 +1240,7 @@ def create_rules(user, *, status, match_type, source_text, description='', raw_p
             'priority': priority,
             'whole_log': whole_log,
             'color_whole_line': color_whole_line,
+            'color_match': _color_match_for(color_match, status),
             'match_unit': match_unit,
             'only_entry_types': [] if whole_log else list(only_entry_types),
             'all_log_types': all_log_types,
@@ -1295,6 +1319,7 @@ def add_rule_view(request):
     form_priority = ''
     form_whole_log = request.GET.get('whole_log') == '1'
     form_color_whole_line = request.GET.get('color_whole_line') == '1'
+    form_color_match = request.GET.get('color_match') != '0'
     form_match_unit = (
         ClassificationRule.MATCH_UNIT_BLOCK if request.GET.get('match_unit') == ClassificationRule.MATCH_UNIT_BLOCK
         else ClassificationRule.MATCH_UNIT_LINE
@@ -1379,6 +1404,7 @@ def add_rule_view(request):
         form_priority = raw_priority
         form_whole_log = whole_log
         form_color_whole_line = color_whole_line
+        form_color_match = _color_match_for(_color_match_from_post(request), status)
         form_tag_ids = _tag_ids_from_post(request)
         form_log_scope, log_scope_error = _log_scope_from_post(request)
         form_conditions, conditions_problem = _conditions_from_post(request)
@@ -1396,6 +1422,7 @@ def add_rule_view(request):
                 raw_priority=raw_priority,
                 whole_log=whole_log,
                 color_whole_line=color_whole_line,
+                color_match=form_color_match,
                 tag_ids=form_tag_ids,
                 source_name=f'web-add-rule:{request.user.username}',
                 log_scope=form_log_scope,
@@ -1412,6 +1439,8 @@ def add_rule_view(request):
                 keep_params['whole_log'] = '1'
             if color_whole_line:
                 keep_params['color_whole_line'] = '1'
+            if not form_color_match:
+                keep_params['color_match'] = '0'
             if form_match_unit == ClassificationRule.MATCH_UNIT_BLOCK:
                 keep_params['match_unit'] = form_match_unit
             keep_params.update(_kept_log_scope_params(form_log_scope, match_type))
@@ -1425,6 +1454,7 @@ def add_rule_view(request):
         'priority': form_priority,
         'whole_log': form_whole_log,
         'color_whole_line': form_color_whole_line,
+        'color_match': form_color_match,
         'match_unit': form_match_unit,
         'only_entry_types': form_only_entry_types,
         # New rules are always created enabled; the add form has no such field.
@@ -1541,6 +1571,7 @@ def _read_rule_test_payload(request):
     match_type = (payload.get('match_type') or '').strip()
     raw_priority = payload.get('priority')
     whole_log = bool(payload.get('whole_log'))
+    description = payload.get('description')
     match_unit = _clean_match_unit(payload.get('match_unit'), match_type, whole_log)
 
     def refuse(message, status_code=400):
@@ -1590,6 +1621,8 @@ def _read_rule_test_payload(request):
         'match_unit': match_unit,
         'only_entry_types': [] if whole_log else only_entry_types,
         'conditions': conditions,
+        # Shown filled in with the matched data, for alert rules.
+        'description': description.strip() if isinstance(description, str) else '',
         # Single-type scope: the type the preview's pasted text is laid out as.
         'scope_log_type': _single_scope_log_type(payload.get('log_types')),
         # The rule editor passes the rule it is editing so the preview reports the
@@ -1648,7 +1681,9 @@ def pasted_rule_test(payload, rule, lines, user):
     if rule['whole_log']:
         log_text = '\n'.join(str(line) for line in lines)
         try:
-            result_payload = build_wholelog_rule_test_result(patterns, match_type, log_text)
+            result_payload = build_wholelog_rule_test_result(
+                patterns, match_type, log_text, alert_description=_alert_description(rule),
+            )
         except ValueError as exc:
             return None, str(exc)
         if rule['conditions'] and result_payload.get('matched'):
@@ -1664,6 +1699,7 @@ def pasted_rule_test(payload, rule, lines, user):
             regex_warnings = _regex_pattern_warnings(patterns)
             if regex_warnings:
                 result_payload['regex_warnings'] = regex_warnings
+        _add_placeholder_warning(result_payload, rule)
         return result_payload, None
 
     condition_check = None
@@ -1684,6 +1720,7 @@ def pasted_rule_test(payload, rule, lines, user):
             condition_check=condition_check,
             match_unit=rule['match_unit'],
             log_type=preview_log_type,
+            alert_description=_alert_description(rule),
         )
     except ValueError as exc:
         return None, str(exc)
@@ -1695,8 +1732,23 @@ def pasted_rule_test(payload, rule, lines, user):
         regex_warnings = _regex_pattern_warnings(patterns)
         if regex_warnings:
             response_payload['regex_warnings'] = regex_warnings
+    _add_placeholder_warning(response_payload, rule)
 
     return response_payload, None
+
+
+def _alert_description(rule):
+    """The description a tested alert rule's text is filled from; '' otherwise."""
+    return rule['description'] if rule['status'] == ClassificationRule.STATUS_ALERT else ''
+
+
+def _add_placeholder_warning(result, rule):
+    """Say in a rule test result which placeholders the rule can never fill."""
+    warning = alert_text.placeholder_warning(
+        rule['status'], rule['description'], rule['match_type'], rule['patterns'],
+    )
+    if warning:
+        result['placeholder_warning'] = warning
 
 
 # The stored-log preview reruns on every edit in the rule editor, so each request
@@ -1808,6 +1860,7 @@ def test_rule_logs_api(request):
         if rule['whole_log']:
             response_payload = scan_logs_for_wholelog_matches(
                 patterns, match_type, logs, deadline=deadline, line_check=fact_check,
+                alert_description=_alert_description(rule),
             )
         else:
             scan = scan_logs_for_rule_matches(
@@ -1829,6 +1882,7 @@ def test_rule_logs_api(request):
                 rule_set_key=resolve_user_rule_set_key(request.user),
                 line_log_types=_first_log_types(matches, log_type_by_upload),
                 line_inputs=[entry.get('line_inputs') for entry in matches],
+                alert_description=_alert_description(rule),
                 only_entry_types=rule['only_entry_types'],
                 match_unit=rule['match_unit'],
                 blocks=rule['match_unit'] == ClassificationRule.MATCH_UNIT_BLOCK,
@@ -1842,6 +1896,7 @@ def test_rule_logs_api(request):
     if fact_check is not None:
         fact_check.save()
 
+    _add_placeholder_warning(response_payload, rule)
     response_payload['max_logs'] = LOG_PREVIEW_MAX_LOGS
     response_payload['max_lines'] = LOG_PREVIEW_MAX_LINES
     response_payload['log_types'] = log_types

@@ -664,6 +664,12 @@ class ClassificationRule(RuleMatcherBase):
         default=False,
         help_text='Substring, file path and regex rules only: colour the whole analyzer line instead of just the matched text.',
     )
+    # Alert rules never decide a line's verdict: they fire wherever they match,
+    # and their priority only orders the colouring.
+    color_match = models.BooleanField(
+        default=True,
+        help_text='Alert rules only: colour what the rule matched in the analyzer.',
+    )
     tags = models.ManyToManyField('RuleTag', blank=True, related_name='rules')
     # What the rule tests: one line, or a whole block (log_layout: a Spor item
     # and its indented lines, an FRST Search file entry, an Addition event;
@@ -687,6 +693,7 @@ class ClassificationRule(RuleMatcherBase):
         db_index=True,
         help_text=(
             '0-20; higher wins. Lower priorities are entirely shadowed. '
+            'For alert rules it only orders the colouring. '
             'Auto-set from match_type when blank.'
         ),
     )
@@ -1562,18 +1569,21 @@ class UploadedLog(AnalysisCountsBase):
 
     def status_counts(self, off_statuses='') -> dict:
         """{status code: line count} from the stored counts. For a helper who
-        turned `off_statuses` off, those are left out and count as unknown."""
+        turned `off_statuses` off, those are left out and count as unknown.
+        `A` counts the lines an alert rule matched, on top of their verdicts."""
         counts = {code: getattr(self, field_name) or 0 for code, field_name in self.ANALYSIS_STATUS_FIELD_MAP.items()}
         for code in off_statuses:
-            counts['?'] += counts.pop(code, 0)
+            lines = counts.pop(code, 0)
+            if code != 'A':
+                counts['?'] += lines
         return counts
 
     def known_percent(self, off_statuses='') -> int:
-        """The share of lines a rule classified (every status but ?); 0 without lines."""
+        """The share of lines a rule classified (every verdict but ?); 0 without lines."""
         total = self.total_line_count or 0
         if total <= 0:
             return 0
-        known = sum(count for code, count in self.status_counts(off_statuses).items() if code != '?')
+        known = sum(count for code, count in self.status_counts(off_statuses).items() if code not in '?A')
         return int(round(known * 100 / total))
 
     def status_count_stats(self, off_statuses='') -> list:

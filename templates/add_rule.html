@@ -298,6 +298,13 @@
         opacity: 0.6;
     }
 
+    .alert-text {
+        font-size: 12px;
+        padding: 1px 6px 3px;
+        white-space: pre-line;
+        overflow-wrap: anywhere;
+    }
+
     .new-rule-notice {
         font-size: 11px;
         padding: 3px 6px;
@@ -440,6 +447,9 @@ textarea has no name, so it is never submitted.
             <div class="form-group">
                 <label for="ruleDescription">description (optional)</label>
                 <textarea id="ruleDescription" name="description" rows="3" placeholder="What this rule matches...">{{ form_description }}</textarea>
+                <div id="rulePlaceholderHelp" class="rule-option-note" hidden>
+                    This is the alert text. Placeholders filled from the log: <code>{LINE}</code> the whole line with the match, <code>{MATCH}</code> only the matched text<span id="rulePlaceholderHelpRegex">, <code>{1}</code> a regex group by number, <code>{name}</code> a named group <code>(?P&lt;name&gt;...)</code></span><span id="rulePlaceholderHelpScript">, <code>{1}</code> and <code>{name}</code> what the script sets <code>groups</code> to: a <code>re</code> match, a dict or a list, e.g. <code>groups = re.search(r"Harddisk(\d+)", <span id="rulePlaceholderHelpVar">line</span>)</code></span>. Several matches become one alert listing the different values.
+                </div>
             </div>
             {% if editing %}
             {% comment %}
@@ -473,7 +483,7 @@ textarea has no name, so it is never submitted.
         <div class="rule-side-body" id="ruleTabAdvancedBody" role="tabpanel" aria-labelledby="ruleTabAdvanced" hidden>
             <div class="rule-field-pair">
             <div class="form-group" id="rulePriorityGroup">
-                <label for="rulePriority">priority ({{ priority_min }}&ndash;{{ priority_max }}, higher wins)</label>
+                <label for="rulePriority" id="rulePriorityLabel">priority ({{ priority_min }}&ndash;{{ priority_max }}, higher wins)</label>
                 <select id="rulePriority" name="priority">
                     {% comment %}
                     Editing a rule always has a concrete priority; offering "auto"
@@ -497,6 +507,13 @@ textarea has no name, so it is never submitted.
                 <label style="display: flex; align-items: center; gap: 6px; font-weight: normal;">
                     <input type="checkbox" id="ruleColorWholeLine" name="color_whole_line" {% if form_color_whole_line %}checked{% endif %}>
                     color the whole line in the analyzer
+                </label>
+            </div>
+            <div class="form-group" id="ruleColorMatchGroup" style="display: none;">
+                <input type="hidden" name="color_match_present" value="1">
+                <label style="display: flex; align-items: center; gap: 6px; font-weight: normal;">
+                    <input type="checkbox" id="ruleColorMatch" name="color_match" {% if form_color_match %}checked{% endif %}>
+                    color the match in the analyzer
                 </label>
             </div>
             <div class="form-group" id="ruleTagsGroup">
@@ -717,8 +734,40 @@ textarea has no name, so it is never submitted.
         return row;
     }
 
+    /* The text an alert raises, filled with data from the log. */
+    function buildAlertText(text) {
+        const div = document.createElement('div');
+        div.className = 'alert-text';
+        div.textContent = text;
+        return div;
+    }
+
+    /* An alert rule always fires and leaves the status of the line alone. */
+    function buildAlertBlock(result) {
+        const block = document.createElement('div');
+        const row = document.createElement('div');
+        row.className = 'line-status-row';
+        row.appendChild(makeStatusBadge('A'));
+        const fires = document.createElement('span');
+        fires.textContent = 'this alert fires; status stays ';
+        row.appendChild(fires);
+        row.appendChild(makeStatusBadge(result.existing_status));
+        const label = document.createElement('span');
+        label.textContent = ' ' + result.existing_status_label;
+        row.appendChild(label);
+        block.appendChild(row);
+        if (result.alert_text) block.appendChild(buildAlertText(result.alert_text));
+        return block;
+    }
+
+    /* What the server fills in: only an alert rule's description is an alert text. */
+    function alertDescription() {
+        return RuleForm.isAlert(RULE_FORM) ? document.getElementById('ruleDescription').value : '';
+    }
+
     function buildExistingMatchesBlock(result) {
-        const all = (result.existing_matches || []).concat(result.existing_shadowed || []);
+        const alerts = result.existing_alerts || [];
+        const all = (result.existing_matches || []).concat(result.existing_shadowed || [], alerts);
         if (!all.length) return null;
 
         const block = document.createElement('div');
@@ -736,6 +785,7 @@ textarea has no name, so it is never submitted.
             var desc = ' #' + m.id + ' ' + m.match_type;
             if (m.reason) desc += ' \u2013 ' + m.reason;
             if (isShadowed) desc += ' (shadowed)';
+            if (alerts.includes(m)) desc += ' (alert)';
             text.textContent = desc;
             if (isShadowed) text.className = 'match-scope';
             item.appendChild(text);
@@ -761,9 +811,15 @@ textarea has no name, so it is never submitted.
         document.getElementById('regexWarnings').innerHTML = '';
     }
 
-    function renderRegexWarnings(warnings) {
+    function renderRegexWarnings(warnings, placeholderWarning) {
         const container = document.getElementById('regexWarnings');
         container.innerHTML = '';
+        if (placeholderWarning) {
+            const div = document.createElement('div');
+            div.className = 'regex-warning';
+            div.textContent = placeholderWarning;
+            container.appendChild(div);
+        }
         if (!warnings || !warnings.length) return;
 
         warnings.forEach(function (w) {
@@ -833,6 +889,8 @@ textarea has no name, so it is never submitted.
         const factMode = RuleForm.isFactMode(RULE_FORM);
         if (factMode) {
             if (result.matched || hasExisting) wrapper.appendChild(buildFactRow(result));
+        } else if (result.alert) {
+            wrapper.appendChild(buildAlertBlock(result));
         } else if (result.matched || hasExisting) {
             wrapper.appendChild(buildStatusRow(result, statusLabels));
         }
@@ -882,6 +940,7 @@ textarea has no name, so it is never submitted.
                 headers: { 'Content-Type': 'application/json', 'X-CSRFToken': Fenris.csrfToken() },
                 body: JSON.stringify({
                     source_text: sourceText, status: status, match_type: matchType, priority: priority,
+                    description: alertDescription(),
                     lines: lines, exclude_rule_id: EXCLUDE_RULE_ID, only_entry_types: selectedEntryTypes(),
                     match_unit: currentMatchUnit(),
                     /* The pasted text as one small log: its facts decide the conditions. */
@@ -904,7 +963,7 @@ textarea has no name, so it is never submitted.
 
             container.innerHTML = '';
             followSporScope(data.rule);
-            renderRegexWarnings(data.regex_warnings);
+            renderRegexWarnings(data.regex_warnings, data.placeholder_warning);
             let matchCount = 0;
             const statusLabels = data.status_labels || {};
             const showLegend = matchType === 'parsed';
@@ -940,6 +999,7 @@ textarea has no name, so it is never submitted.
                 headers: { 'Content-Type': 'application/json', 'X-CSRFToken': Fenris.csrfToken() },
                 body: JSON.stringify({
                     source_text: sourceText, match_type: matchType,
+                    description: alertDescription(),
                     status: 'A', whole_log: true, lines: [logText], log_text: logText,
                     conditions: currentConditions(), log_types: logScopePicker.getValue(),
                 }),
@@ -958,7 +1018,7 @@ textarea has no name, so it is never submitted.
                 return;
             }
 
-            renderRegexWarnings(data.regex_warnings);
+            renderRegexWarnings(data.regex_warnings, data.placeholder_warning);
 
             /* Verdict line: matches (the alert fires, or the fact rule records
              * its fact about the log) or no match. */
@@ -979,6 +1039,7 @@ textarea has no name, so it is never submitted.
             }
             verdict.appendChild(label);
             container.appendChild(verdict);
+            if (data.alert_text) container.appendChild(buildAlertText(data.alert_text));
             if (data.condition_note) container.appendChild(buildConditionNote(data.condition_note));
 
             if (data.script_error) {
@@ -1076,6 +1137,7 @@ textarea has no name, so it is never submitted.
                     source_text: sourceText,
                     status: document.getElementById('ruleStatus').value,
                     match_type: matchType,
+                    description: alertDescription(),
                     priority: currentPriority(),
                     whole_log: isWholeLogActive(),
                     exclude_rule_id: EXCLUDE_RULE_ID,
@@ -1108,6 +1170,7 @@ textarea has no name, so it is never submitted.
                             log.match_count + ' match' + (log.match_count === 1 ? '' : 'es')));
                     }
                     output.appendChild(row);
+                    if (log.alert_text) output.appendChild(buildAlertText(log.alert_text));
                 });
                 if (data.script_error) {
                     const err = document.createElement('div');
@@ -1171,6 +1234,8 @@ textarea has no name, so it is never submitted.
         priorityGroup: document.getElementById('rulePriorityGroup'),
         colorWholeLine: document.getElementById('ruleColorWholeLine'),
         colorWholeLineGroup: document.getElementById('ruleColorWholeLineGroup'),
+        colorMatch: document.getElementById('ruleColorMatch'),
+        colorMatchGroup: document.getElementById('ruleColorMatchGroup'),
         matchUnit: document.getElementById('ruleMatchUnit'),
         /* The status option that records a fact; absent unless the page offers
          * it (add page, fact rule editor). */
@@ -1530,6 +1595,23 @@ textarea has no name, so it is never submitted.
 
     function syncColorWholeLineMode() {
         RuleForm.syncColorWholeLine(RULE_FORM);
+        RuleForm.syncColorMatch(RULE_FORM);
+        syncAlertWording();
+    }
+
+    /* An alert rule's priority only orders the colours, and its description is
+     * the alert text, which can have placeholders. */
+    const PRIORITY_LABEL = document.getElementById('rulePriorityLabel').textContent;
+    function syncAlertWording() {
+        const alertRule = RuleForm.isAlert(RULE_FORM);
+        const label = document.getElementById('rulePriorityLabel');
+        label.textContent = alertRule ? PRIORITY_LABEL.replace('priority', 'coloring order').replace('higher wins', 'higher on top') : PRIORITY_LABEL;
+        label.title = alertRule ? 'an alert always fires; this only decides which color is on top' : '';
+        document.getElementById('rulePlaceholderHelp').hidden = !alertRule;
+        const matchType = RULE_FORM.matchType.value;
+        document.getElementById('rulePlaceholderHelpRegex').hidden = matchType !== 'regex';
+        document.getElementById('rulePlaceholderHelpScript').hidden = matchType !== 'script';
+        document.getElementById('rulePlaceholderHelpVar').textContent = isWholeLogActive() ? 'log' : 'line';
     }
 
     /* Editing saves one rule, so line breaks would be stored inside a single
@@ -1651,6 +1733,15 @@ textarea has no name, so it is never submitted.
     document.getElementById('ruleEntryTypesGroup').addEventListener('change', scheduleRuleUpdate);
     RuleForm.bindPriorityConfirm(RULE_FORM.priority, {
         max: PRIORITY_MAX, warning: HIGHEST_PRIORITY_WARNING, onChange: scheduleRuleUpdate,
+        applies: function () { return !RuleForm.isAlert(RULE_FORM); },
+    });
+    RULE_FORM.colorMatch.addEventListener('change', function () {
+        syncWholeLogMode();
+        syncColorWholeLineMode();
+    });
+    /* The previews show the alert text. */
+    document.getElementById('ruleDescription').addEventListener('input', function () {
+        if (RuleForm.isAlert(RULE_FORM)) scheduleRuleUpdate();
     });
     document.getElementById('logMatchesToggle').addEventListener('change', function () {
         Fenris.storage.setFlag(LOG_MATCHES_STORAGE_KEY, this.checked);

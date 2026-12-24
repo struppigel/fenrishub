@@ -12,6 +12,7 @@ from ..models import (
     ClassificationRule, InfectionCase, InfectionCaseLog, RuleTag, UploadedLog, UploadedLogAnalysis,
     UploadedLogMachineSignal, UserProfile,
 )
+from ..related_alerts import _fits
 from ..rule_sets import resolve_viewer_rule_set_key, set_forced_private
 from .factories import make_rule, make_uploaded_log, make_user
 
@@ -147,7 +148,7 @@ class AlertsTests(RelatedAlertsTestBase):
 
     def test_tags_of_alert_rules_and_builtin_warnings(self):
         tag = RuleTag.objects.create(name='dying-disk')
-        rule = make_rule('disk error', status=ClassificationRule.STATUS_ALERT)
+        rule = make_rule('disk error', status=ClassificationRule.STATUS_ALERT, description='disk is dying')
         rule.tags.add(tag)
         builtin = RuleTag.objects.get(builtin_code='low_memory')
         self.add('open-log', 'FRST')
@@ -170,6 +171,89 @@ class AlertsTests(RelatedAlertsTestBase):
         answer = self.answer()
         self.assertFalse(answer['pending'])
         self.assertIn('disk is dying', [alert['message'] for alert in answer['alerts']])
+
+
+class CurrentRuleTextTests(RelatedAlertsTestBase):
+    """Alert texts come from the rules as they are now, not from the saved analysis."""
+
+    def setUp(self):
+        super().setUp()
+        self.add('open-log', 'FRST')
+
+    def rule(self, source_text, description='old text', **extra):
+        return make_rule(source_text, status=ClassificationRule.STATUS_ALERT, description=description, **extra)
+
+    def add_alert(self, *rules, message='old text'):
+        return self.add('add-log', 'Addition', warnings=[warning(message, rule_ids=[rule.pk for rule in rules])])
+
+    def test_changed_description_shows_without_a_new_analysis(self):
+        rule = self.rule('disk error')
+        log = self.add_alert(rule)
+        ClassificationRule.objects.filter(pk=rule.pk).update(description='new text')
+        self.assertEqual(self.messages(), ['new text'])
+        # The saved analysis is left as it was.
+        self.assertEqual(log.cached_analyses.get().payload['warnings'][0]['message'], 'old text')
+
+    def test_rules_that_no_longer_alert_give_nothing(self):
+        rule = self.rule('disk error')
+        self.add_alert(rule)
+        rules = ClassificationRule.objects.filter(pk=rule.pk)
+        self.assertEqual(self.messages(), ['old text'])
+        for change in ({'is_enabled': False}, {'status': 'C'}):
+            with self.subTest(change):
+                before = rules.values(*change).get()
+                rules.update(**change)
+                self.assertEqual(self.messages(), [])
+                rules.update(**before)
+        rules.delete()
+        self.assertEqual(self.messages(), [])
+
+    def test_rule_without_description_shows_its_pattern(self):
+        self.add_alert(self.rule('disk {2}error', '', match_type=ClassificationRule.MATCH_REGEX))
+        self.assertEqual(self.messages(), ['disk {2}error'])
+
+    def test_filled_placeholders_are_kept_while_the_description_fits(self):
+        rule = self.rule('disk error', 'Broken: {MATCH} in {LINE}!')
+        self.add_alert(rule, message='Broken: disk error in a disk error\nb disk error!')
+        with mock.patch('fixlist.related_alerts.schedule_cached_analysis_refresh') as schedule:
+            answer = self.answer()
+        self.assertEqual([alert['message'] for alert in answer['alerts']],
+                         ['Broken: disk error in a disk error\nb disk error!'])
+        self.assertFalse(answer['pending'])
+        schedule.assert_not_called()
+
+    def test_changed_description_with_placeholders_analyzes_the_log_again(self):
+        rule = self.rule('disk (.+) failed', 'Dying: {1}', match_type=ClassificationRule.MATCH_REGEX, all_log_types=True)
+        self.add('add-log', 'Addition', content='disk C failed\n',
+                 warnings=[warning('Broken: C', rule_ids=[rule.pk])])
+        # The old text until the background analysis is done.
+        answer = self.answer()
+        self.assertTrue(answer['pending'])
+        self.assertEqual([alert['message'] for alert in answer['alerts']], ['Broken: C'])
+        answer = self.answer()
+        self.assertFalse(answer['pending'])
+        self.assertIn('Dying: C', [alert['message'] for alert in answer['alerts']])
+        self.assertNotIn('Broken: C', [alert['message'] for alert in answer['alerts']])
+
+    def test_fits(self):
+        for template, text, expected in (
+            ('a {1} b {2} c', 'a x b y c', True), ('{MATCH}', 'anything', True), ('a {1}', 'a {1}', True),
+            ('a {1} b {2} c', 'a x y c', False), ('new {1}', 'old x', False), ('ab{1}bc', 'abc', False),
+        ):
+            with self.subTest(template=template, text=text):
+                self.assertEqual(_fits(template, text), expected)
+
+    def test_rules_that_no_longer_share_a_text_are_told_apart(self):
+        first, second = self.rule('disk error'), self.rule('disk failure')
+        tags = [RuleTag.objects.create(name=name) for name in ('tag-one', 'tag-two')]
+        first.tags.add(tags[0])
+        second.tags.add(tags[1])
+        self.add_alert(first, second)
+        ClassificationRule.objects.filter(pk=second.pk).update(description='new text')
+        self.assertEqual(
+            {alert['message']: alert['tag_ids'] for alert in self.answer()['alerts']},
+            {'old text': [tags[0].pk], 'new text': [tags[1].pk]},
+        )
 
 
 class AccessTests(RelatedAlertsTestBase):

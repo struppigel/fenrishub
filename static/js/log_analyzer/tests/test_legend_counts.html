@@ -33,6 +33,7 @@
   <span class="legend-item" data-status-class="status-b"><span class="legend-count">(0)</span></span>
   <span class="legend-item" data-status-class="status-c"><span class="legend-count">(0)</span></span>
   <span class="legend-item" data-status-class="status-unknown"><span class="legend-count">(0)</span></span>
+  <span class="legend-item" data-count-class="status-a"><span class="legend-count">(0)</span></span>
 </div>
 
 <script src="../../common.js"></script>
@@ -99,6 +100,25 @@ function legendCountFor(statusClass) {
         legendCountFor('status-c') === '(1)',
         'got ' + legendCountFor('status-c')
     );
+})();
+
+// ---------------------------------------------------------------------------
+// Alerts are counted on top of the verdicts, and are no filter
+// ---------------------------------------------------------------------------
+(function testAlertCount() {
+    analyzedLines = [
+        { line: 'a', dominant_status: 'C', css_class: 'status-c', alert_rule_ids: [4, 5] },
+        { line: 'b', dominant_status: '?', css_class: 'status-unknown', alert_rule_ids: [4] },
+        { line: 'c', dominant_status: '?', css_class: 'status-unknown', alert_rule_ids: [] },
+        { line: 'd', dominant_status: '?', css_class: 'status-unknown' },
+    ];
+    updateLegendCounts();
+    const alertCount = document.querySelector('[data-count-class="status-a"] .legend-count').textContent;
+    assert('A counts the lines with an alert (2)', alertCount === '(2)', 'got ' + alertCount);
+    assert('the line with an alert still counts by its verdict', legendCountFor('status-c') === '(1)');
+    assert('lines with only an alert count as unknown', legendCountFor('status-unknown') === '(3)');
+    assert('"all" does not hide alerts', !ALL_LEGEND_STATUS_CLASSES.includes('status-a')
+        && ALL_LEGEND_STATUS_CLASSES.includes('status-b'));
 })();
 
 // ---------------------------------------------------------------------------

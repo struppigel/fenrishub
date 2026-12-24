@@ -8,7 +8,7 @@ from django.db import transaction
 from django.db.models import F
 
 from . import frst_extractors as ex
-from . import log_layout, regex_bench, regex_engine, script_matcher
+from . import alert_text, log_layout, regex_bench, regex_engine, script_matcher
 from . import spor_extractors
 from .spor_log import strip_aggr_mark
 from .regex_engine import _re2  # noqa: F401 - re-exported: tests check whether re2 is installed
@@ -93,30 +93,74 @@ def _build_warning(code: str, title: str, message: str, details: Iterable[str] |
     }
 
 
-def _build_alert_rule_warnings(analyzed_lines: list[dict]) -> list[dict]:
-    # description -> ids of the alert rules raising it, in first-seen order. The
-    # ids let the served analysis attach those rules' tags to the warning.
-    rule_ids_by_description = {}
+class _Alert(NamedTuple):
+    """An alert rule that matched a line, a block or the whole log."""
+    template: str          # its description, else its pattern
+    rule_id: int
+    values: dict | None    # placeholder values (alert_text.collect), None without placeholders
 
-    for entry in analyzed_lines:
-        for description, rule_id in entry.get("_alert_descriptions", []):
-            value = (description or "").strip()
-            if not value:
-                continue
-            ids = rule_ids_by_description.setdefault(value, [])
-            if rule_id not in ids:
-                ids.append(rule_id)
+    @property
+    def text(self) -> str:
+        return self.template if self.values is None else alert_text.fill(self.template, self.values)
+
+
+def _build_alert_warnings(alerts: Iterable[_Alert]) -> list[dict]:
+    """One warning per alert text, in first-seen order. Alerts with the same
+    description share it: their rule ids (the served analysis attaches those
+    rules' tags) and the values of its placeholders are combined."""
+    found = {}
+    for alert in alerts:
+        if not alert.template:
+            continue
+        # A pattern shown for want of a description is no template: `{2}` is a
+        # quantifier there.
+        rule_ids, values = found.setdefault((alert.template, alert.values is None), ({}, {}))
+        rule_ids[alert.rule_id] = None
+        if alert.values:
+            alert_text.merge(values, alert.values)
 
     warnings = []
-    for index, (description, rule_ids) in enumerate(rule_ids_by_description.items(), start=1):
+    for index, ((template, plain), (rule_ids, values)) in enumerate(found.items(), start=1):
         warning = _build_warning(
             code=f"alert_rule_{index}",
             title="Alert rule matched",
-            message=description,
+            message=template if plain else alert_text.fill(template, values),
         )
-        warning["rule_ids"] = rule_ids
+        warning["rule_ids"] = list(rule_ids)
+        if values:
+            # The message quotes the log: untrusted text for the API's readers.
+            warning["quotes_log"] = True
         warnings.append(warning)
     return warnings
+
+
+def _alert_of(rule, collect) -> _Alert:
+    """The _Alert of a matched alert rule; `collect(wanted)` reads the values
+    of the placeholders its description has, if any."""
+    description = (rule.description or "").strip()
+    wanted = alert_text.placeholders(description)
+    return _Alert(
+        description or (rule.source_text or "").strip(), rule.pk, collect(wanted) if wanted else None,
+    )
+
+
+def _wholelog_alert(rule, raw_log_text: str) -> _Alert:
+    def collect(wanted):
+        if rule.match_type == ClassificationRule.MATCH_REGEX:
+            return alert_text.collect(
+                wanted, rule.match_type, raw_log_text, compiled=regex_engine.compile(rule.source_text),
+            )
+        return alert_text.script_values(wanted, _script_groups(rule, raw_log_text, var_name="log"))
+    return _alert_of(rule, collect)
+
+
+def _script_groups(rule, text, var_name="line", features=None):
+    """What a script rule hands to its alert text (script_matcher.script_groups)."""
+    try:
+        code = script_matcher.compile_script(rule.source_text)
+    except ValueError:
+        return None
+    return script_matcher.script_groups(code, text, var_name=var_name, features=features)
 
 
 def _fired_wholelog_rules(raw_log_text: str, buckets) -> list:
@@ -136,42 +180,6 @@ def _fired_wholelog_rules(raw_log_text: str, buckets) -> list:
         if matched:
             fired.append(rule)
     return fired
-
-
-def _build_wholelog_alert_warnings(raw_log_text: str, buckets, fired=None) -> tuple[list[dict], list[int]]:
-    """Evaluate whole-log alert rules once against the entire log.
-
-    Returns the warnings and the ids of the rules that fired, so their rule
-    tags can be reported like those of the rules that decided a line.
-
-    Whole-log rules (regex or script, alert status) bypass the per-line tier/
-    shadowing logic entirely: each is tested once against ``raw_log_text`` and, on
-    a match, surfaces its description as a log-level alert warning. Priority plays
-    no part -- a matching rule always fires. `fired`, when given, are the rules
-    that fired (already tested, conditional ones included).
-    """
-    rule_ids_by_description = {}
-    fired_rule_ids = []
-
-    for rule in _fired_wholelog_rules(raw_log_text, buckets) if fired is None else fired:
-        fired_rule_ids.append(rule.pk)
-        value = (rule.description or "").strip() or (rule.source_text or "").strip()
-        if not value:
-            continue
-        ids = rule_ids_by_description.setdefault(value, [])
-        if rule.pk not in ids:
-            ids.append(rule.pk)
-
-    warnings = []
-    for index, (description, rule_ids) in enumerate(rule_ids_by_description.items(), start=1):
-        warning = _build_warning(
-            code=f"alert_rule_wholelog_{index}",
-            title="Alert rule matched",
-            message=description,
-        )
-        warning["rule_ids"] = rule_ids
-        warnings.append(warning)
-    return warnings, fired_rule_ids
 
 
 def _detect_incomplete_log_warning(raw_log_text: str, detected_type: str | None = None) -> dict | None:
@@ -1022,9 +1030,9 @@ def find_rule_duplicates(queryset):
 
     groups = defaultdict(list)
     for rule in queryset.iterator():
-        # Rules that differ in their conditions, parsed-type restriction or
-        # block verdict behave differently: no duplicates.
-        behaviour = (rule.condition_key, tuple(rule.only_entry_types or ()), rule.match_unit)
+        # Rules that differ in their conditions, parsed-type restriction, match
+        # unit or alert colouring behave differently: no duplicates.
+        behaviour = (rule.condition_key, tuple(rule.only_entry_types or ()), rule.match_unit, rule.color_match)
         if rule.match_type == ClassificationRule.MATCH_PARSED_ENTRY:
             clsid = (
                 "" if rule.entry_type in ex.SYSTEM_SPECIFIC_CLSID_TYPES
@@ -1508,13 +1516,15 @@ def _index_path_fallbacks(buckets, rules):
     the rules whose log type scope does not cover the log: a path means the
     same file in any log, while the rule's full match stays with its own log
     types. Conditional rules are left out (their conditions were written for
-    their own log types)."""
+    their own log types), and so are alert rules, which fire on their own
+    match alone."""
     for rule in rules:
         if (
             rule.match_type != ClassificationRule.MATCH_PARSED_ENTRY
             or rule.status not in VALID_STATUSES
             or rule.whole_log
             or rule.condition_key
+            or _is_alert(rule)
         ):
             continue
         rule_path = _rule_path(rule)
@@ -1553,8 +1563,8 @@ def _index_rules(buckets, rules, *, require_status=True, filepath_fallback=True)
 
     `require_status` skips rules without a valid status (classification
     rules). Every rule with a file path also matches through it as a weak
-    fallback (`__filepath_index`); without `filepath_fallback` only file path
-    rules go there.
+    fallback (`__filepath_index`), except alert rules; without
+    `filepath_fallback` only file path rules go there.
     """
     pending_regex_rules = []
     block_rules = []
@@ -1583,16 +1593,17 @@ def _index_rules(buckets, rules, *, require_status=True, filepath_fallback=True)
             continue
 
         rule_path = _rule_path(rule)
+        path_fallback = filepath_fallback and not _is_alert(rule)
 
         if _is_block_rule(rule):
             # A parsed block rule still matches single lines through its stored
             # path, as the weak fallback every parsed rule has.
-            if rule_path and filepath_fallback and rule.match_type == ClassificationRule.MATCH_PARSED_ENTRY:
+            if rule_path and path_fallback and rule.match_type == ClassificationRule.MATCH_PARSED_ENTRY:
                 _add_filepath_match(buckets, rule, rule_path, True)
             block_rules.append((rule, rule_path))
             continue
 
-        if rule_path and (filepath_fallback or rule.match_type == ClassificationRule.MATCH_FILEPATH):
+        if rule_path and (path_fallback or rule.match_type == ClassificationRule.MATCH_FILEPATH):
             _add_filepath_match(
                 buckets, rule, rule_path, rule.match_type == ClassificationRule.MATCH_PARSED_ENTRY,
             )
@@ -1620,6 +1631,12 @@ def _index_rules(buckets, rules, *, require_status=True, filepath_fallback=True)
     _index_line_lookups(buckets)
     _build_regex_matchers(buckets, pending_regex_rules)
     buckets["__block"] = _index_block_rules(block_rules) if block_rules else None
+
+
+def _is_alert(rule) -> bool:
+    """An alert rule: it fires wherever it matches and takes no part in the
+    verdict (fact rules have no status)."""
+    return getattr(rule, "status", None) == ClassificationRule.STATUS_ALERT
 
 
 def _is_block_rule(rule) -> bool:
@@ -1805,17 +1822,27 @@ def _owner_suffix(rule) -> str:
 def _status_and_reason_from_matches(matches):
     statuses = []
     reasons = []
-    alert_descriptions = []
     for rule, reason in matches:
         statuses.append(rule.status)
         owner_suffix = _owner_suffix(rule)
         if rule.description:
             reasons.append(f"{rule.status}: {rule.description}{owner_suffix}")
-            if rule.status == ClassificationRule.STATUS_ALERT:
-                alert_descriptions.append((rule.description, rule.pk))
         if reason:
             reasons.append(f"{rule.status}: {reason}{owner_suffix}")
-    return _ordered_status_codes(statuses), _dedupe(reasons), _dedupe(alert_descriptions)
+    return _ordered_status_codes(statuses), _dedupe(reasons)
+
+
+def _alert_reasons(alert_matches, alerts) -> list:
+    """The reasons of a line's alert matches, their descriptions filled in
+    with this line's values (`alerts`, aligned with the matches)."""
+    reasons = []
+    for (rule, reason, _matcher), alert in zip(alert_matches, alerts):
+        owner_suffix = _owner_suffix(rule)
+        if rule.description:
+            reasons.append(f"{rule.status}: {alert.text}{owner_suffix}")
+        if reason:
+            reasons.append(f"{rule.status}: {reason}{owner_suffix}")
+    return _dedupe(reasons)
 
 
 _ONEMONTH_DATES_RE = re.compile(
@@ -1849,7 +1876,7 @@ def _build_line_result(
     entry_type: str,
     reasons: list[str],
     matcher: str,
-    alert_descriptions: list[tuple[str, int]] | None = None,
+    alerts: list | None = None,
     dates: list[str] | None = None,
     parsed_entry=None,
     paint_base: dict | None = None,
@@ -1858,6 +1885,7 @@ def _build_line_result(
     fallback_only: bool = False,
     rule_ids: list[int] | None = None,
     line_path: str | None = None,
+    verdict_colors_line: bool = False,
 ):
     dominant_status = _dominant_status(status_codes)
     components = {}
@@ -1909,6 +1937,9 @@ def _build_line_result(
         "highlights": highlights or [],
         "verdict_priority": verdict_priority,
         "fallback_only": fallback_only,
+        # A rule of the verdict colours the whole line, even where an alert
+        # rule's colour is on top of it.
+        "verdict_colors_line": verdict_colors_line,
         "entry_type": entry_type,
         # The line's own FRST entry, whatever rule decided it: `entry_type`
         # names the deciding matcher instead (e.g. "substrings"). Tags that
@@ -1921,10 +1952,12 @@ def _build_line_result(
         "components": components,
         "fixlist_replacement": ex.fixlist_replacement(line),
         # The rules that decided the verdict (the winning tier, shadowed rules
-        # excluded). Rule tags are attached from these when the analysis is
+        # excluded) and the alert rules that matched, which are also listed
+        # apart: they take no part in the verdict. Rule tags are attached from these when the analysis is
         # served, never stored with it - see attach_rule_tags().
         "rule_ids": rule_ids or [],
-        "_alert_descriptions": alert_descriptions or [],
+        "alert_rule_ids": [alert.rule_id for alert in alerts or []],
+        "_alerts": alerts or [],
     }
 
 
@@ -1989,13 +2022,21 @@ def _regex_match_ranges(line: str, rule, regex_patterns) -> list[list[int]]:
     """
     if regex_patterns is None:
         return []
-    compiled = regex_patterns.get(rule.pk, _REGEX_NOT_COMPILED)
-    if compiled is _REGEX_NOT_COMPILED:
-        compiled = regex_engine.compile(rule.source_text)
-        regex_patterns[rule.pk] = compiled
+    compiled = _rule_regex(rule, regex_patterns)
     if compiled is None:
         return []
     return regex_engine.match_ranges(compiled, line)
+
+
+def _rule_regex(rule, regex_patterns, *, block=False):
+    """A regex rule's compiled pattern from the bucket cache `regex_patterns`,
+    compiled on first use; `block`: as block rules run it."""
+    key = ("block", rule.pk) if block else rule.pk
+    compiled = regex_patterns.get(key, _REGEX_NOT_COMPILED)
+    if compiled is _REGEX_NOT_COMPILED:
+        compiled = regex_engine.compile((_BLOCK_REGEX_FLAGS if block else "") + rule.source_text)
+        regex_patterns[key] = compiled
+    return compiled
 
 
 # How a matching rule colours its line in the analyzer.
@@ -2280,12 +2321,44 @@ def _flat_block_matches(block: BlockFeatures, block_buckets, exclude_rule_id=Non
 def _analyze_single_line(line: str, buckets, features: LineFeatures | None = None):
     if features is None:
         features = line_features(line)
-    effective_matches, shadowed_matches, matcher_label, top_priority = (
-        _collect_effective_and_shadowed_matches_for_line(line, buckets, features=features)
-    )
-    return _line_result(
-        line, features, buckets, effective_matches, shadowed_matches, matcher_label, top_priority,
-    )
+    return _line_result(line, features, buckets, _flat_matches(line, buckets, features))
+
+
+def _split_alerts(flat: list[tuple]) -> tuple[list, list]:
+    """(matches that compete for the verdict, alert matches) of a line. Alert
+    rules fire whatever else matches; their priority only orders the colouring."""
+    alerts = [match for match in flat if _is_alert(match[0])]
+    if not alerts:
+        return flat, alerts
+    alerts.sort(key=_match_precedence_sort_key)
+    return [match for match in flat if not _is_alert(match[0])], alerts
+
+
+def _line_alert(rule, matcher, line, features, buckets, block_text=None) -> _Alert:
+    """The _Alert of an alert rule that matched `line`, or (a block rule) its
+    block `block_text`."""
+    block = matcher == "block"
+    text = block_text if block and block_text is not None else line
+
+    def path_in(candidate):
+        path = _rule_path(rule) if block else features.filepath
+        position = _locate_line_path(candidate, path) if path else None
+        if position is not None:
+            return candidate[position[0]:position[1]]
+        return None if block else path
+
+    def collect(wanted):
+        compiled = groups = None
+        if rule.match_type == ClassificationRule.MATCH_REGEX:
+            compiled = _rule_regex(rule, buckets.get("__regex_by_rule_id", {}), block=block)
+        elif rule.match_type == ClassificationRule.MATCH_SCRIPT:
+            groups = _script_groups(rule, line, features=features)
+        return alert_text.collect(
+            wanted, rule.match_type, text,
+            source_text=rule.source_text, compiled=compiled, groups=groups, path_in=path_in,
+        )
+
+    return _alert_of(rule, collect)
 
 
 def _deciding_rule_ids(effective_matches) -> list:
@@ -2300,20 +2373,43 @@ def _deciding_rule_ids(effective_matches) -> list:
     ))
 
 
-def _line_result(line, features, buckets, effective_matches, shadowed_matches, matcher_label, top_priority):
-    """The analysis entry of a line from its matches, already split by priority."""
+def _line_result(line, features, buckets, flat, block_text=None):
+    """The analysis entry of a line from all its matches; `block_text` is the
+    text of its block, for block rules."""
+    verdict_matches, alert_matches = _split_alerts(flat)
+    effective_matches, shadowed_matches, matcher_label, top_priority = _split_by_priority(verdict_matches)
+    alerts = [
+        _line_alert(rule, matcher, line, features, buckets, block_text)
+        for rule, _reason, matcher in alert_matches
+    ]
     parsed_entry = features.parsed_entry or features.block_entry
     dates = _extract_dates(line, parsed_entry)
+
+    # The colouring comes from every match, alerts included. Both lists are
+    # sorted strongest first and every effective match outranks every shadowed
+    # one, so together they are already in top-down paint order.
+    regex_patterns = buckets.get("__regex_by_rule_id")
+    matches = effective_matches + shadowed_matches
+    paint_base, highlights = _resolve_line_paint(line, matches, regex_patterns, features.filepath)
+    verdict_base = paint_base
+    painting_alerts = [match for match in alert_matches if match[0].color_match]
+    if painting_alerts:
+        paint_base, highlights = _resolve_line_paint(
+            line, sorted(matches + painting_alerts, key=_match_precedence_sort_key),
+            regex_patterns, features.filepath,
+        )
 
     if not effective_matches:
         unknown_entry_type = parsed_entry.entry_type if parsed_entry else ""
         return _build_line_result(
-            line, "?", unknown_entry_type, [], "unknown",
+            line, "?", unknown_entry_type, _alert_reasons(alert_matches, alerts), "unknown", alerts,
             dates=dates, parsed_entry=parsed_entry, line_path=features.filepath,
+            paint_base=paint_base, highlights=highlights,
+            rule_ids=[alert.rule_id for alert in alerts],
         )
 
     # The verdict comes from the winning priority tier alone.
-    status_codes, reasons, alert_descriptions = _status_and_reason_from_matches(
+    status_codes, reasons = _status_and_reason_from_matches(
         [(rule, reason) for rule, reason, _matcher in effective_matches]
     )
     fallback_only = _all_matches_are_filepath_fallback(effective_matches)
@@ -2323,30 +2419,24 @@ def _line_result(line, features, buckets, effective_matches, shadowed_matches, m
     else:
         entry_type = _entry_type_for_winning_group(effective_matches, parsed_entry)
 
-    # The colouring comes from every match. Both lists are sorted strongest first
-    # and every effective match outranks every shadowed one, so together they are
-    # already in top-down paint order.
-    paint_base, highlights = _resolve_line_paint(
-        line, effective_matches + shadowed_matches, buckets.get("__regex_by_rule_id"), features.filepath,
-    )
-
-    deciding_rule_ids = _deciding_rule_ids(effective_matches)
-
     return _build_line_result(
         line,
         status_codes,
         entry_type,
-        reasons,
+        _dedupe(reasons + _alert_reasons(alert_matches, alerts)),
         matcher_label,
-        alert_descriptions,
+        alerts,
         dates=dates,
         parsed_entry=parsed_entry,
         paint_base=paint_base,
         highlights=highlights,
         verdict_priority=top_priority,
         fallback_only=fallback_only,
-        rule_ids=deciding_rule_ids,
+        rule_ids=_deciding_rule_ids(effective_matches) + [alert.rule_id for alert in alerts],
         line_path=features.filepath,
+        verdict_colors_line=(
+            verdict_base is not None and verdict_base["status"] == _dominant_status(status_codes)
+        ),
     )
 
 
@@ -2502,15 +2592,10 @@ def entry_types_allow(only_entry_types, line_types) -> bool:
     return not only_entry_types or not line_types.isdisjoint(only_entry_types)
 
 
-def _collect_effective_and_shadowed_matches_for_line(
-    line: str, buckets, exclude_rule_id=None, features: LineFeatures | None = None,
-):
-    return _split_by_priority(_flat_matches(line, buckets, features, exclude_rule_id))
-
-
 def _split_by_priority(flat: list[tuple]):
-    """(effective, shadowed, matcher label, top priority) of a line's matches:
-    the highest priority decides, everything below it is shadowed."""
+    """(effective, shadowed, matcher label, top priority) of a line's matches
+    without the alerts (_split_alerts): the highest priority decides,
+    everything below it is shadowed."""
     if not flat:
         return [], [], "unknown", None
 
@@ -2625,6 +2710,8 @@ def inspect_line_matches(
             "dominant_status": "?",
             "reasons": [],
             "matches": [],
+            "shadowed_matches": [],
+            "alert_matches": [],
         }
 
     active_buckets = buckets or _get_cached_rule_buckets(rule_set_key, log_type)
@@ -2635,12 +2722,13 @@ def inspect_line_matches(
         hits = _flat_block_matches(block, matcher_set.get("__block"), exclude_rule_id)
         return _dedupe_matches_by_rule(flat + hits) if hits else flat
 
+    verdict_matches, alert_matches = _split_alerts(matches_of(active_buckets))
     (
         effective_matches,
         shadowed_matches,
         effective_matcher,
         effective_priority,
-    ) = _split_by_priority(matches_of(active_buckets))
+    ) = _split_by_priority(verdict_matches)
 
     statuses = [rule.status for rule, _, _ in effective_matches]
     status_codes = _ordered_status_codes(statuses)
@@ -2657,7 +2745,13 @@ def inspect_line_matches(
         "reasons": _dedupe(reasons),
         "matches": serialized_matches,
         "shadowed_matches": serialized_shadowed_matches,
+        "alert_matches": [],
     }
+    # Alert rules that match: they fire whatever decides the line.
+    if alert_matches:
+        result["alert_matches"], _ = _serialize_rule_matches(alert_matches)
+        for item, (rule, _reason, matcher) in zip(result["alert_matches"], alert_matches):
+            item["alert_text"] = _line_alert(rule, matcher, line_value, features, active_buckets, block.text).text
     # Rules with conditions that match the line too. Whether their conditions
     # hold depends on the rest of the log, which a single line does not have,
     # so they are listed apart, unchecked, and never change the verdict above.
@@ -2801,6 +2895,13 @@ class LogInputs:
         hits = self.block_matches(index, buckets)
         return _dedupe_matches_by_rule(flat + hits) if hits else flat
 
+    def matched_block_text(self, index, matches):
+        """The text of line `index`'s block when a block rule is among its
+        `matches`, else None."""
+        if self.structure is None or not any(matcher == "block" for _rule, _reason, matcher in matches):
+            return None
+        return self._block(self.structure.block_of[index]).text
+
     def mark_blocks(self, analyzed_lines):
         """Add where each line's block starts (lines of blocks of several
         lines) and the block's parsed type (Spor) to the payload entries."""
@@ -2829,7 +2930,9 @@ def log_inputs(raw_text, log_type, buckets) -> LogInputs:
 # 4: rule_ids holds only the rules whose status is the line's verdict.
 # 5: block rules (match_unit), Spor parsed types and paths; block_start and
 #    block_entry_type on the lines of blocks.
-ANALYSIS_PAYLOAD_FORMAT = 5
+# 6: alert rules never decide a verdict: alert_rule_ids and verdict_colors_line
+#    per line, status_counts["A"] counts lines with an alert on top of the verdicts.
+ANALYSIS_PAYLOAD_FORMAT = 6
 
 
 def analyze_log_text(
@@ -2865,12 +2968,11 @@ def analyze_log_text(
         line = inputs.texts[item.index]
         features = inputs.features[item.index]
         flat = inputs.line_matches(item.index, line, buckets)
-        effective, shadowed, matcher_label, top_priority = _split_by_priority(flat)
-        entry = _line_result(line, features, buckets, effective, shadowed, matcher_label, top_priority)
+        entry = _line_result(line, features, buckets, flat, inputs.matched_block_text(item.index, flat))
         entry["line"] = item.text    # as the log has it (Spor: with its mark)
         analyzed_lines.append(entry)
         if tag_sources or fact_buckets is not None:
-            _record_line_facts(facts, item.index, line, features, buckets, effective + shadowed, entry["rule_ids"])
+            _record_line_facts(facts, item.index, line, features, buckets, flat, entry["rule_ids"])
         if tag_finder is not None:
             tag_finder.record_line(facts, item.index, entry["rule_ids"])
         if conditional_buckets is not None:
@@ -2896,9 +2998,9 @@ def analyze_log_text(
                     accepted.append((rule, f"{reason}; {explanation}" if explanation else reason, matcher))
             if accepted:
                 line = inputs.texts[index]
-                effective, shadowed, matcher_label, top_priority = _split_by_priority(flat + accepted)
+                matches = flat + accepted
                 analyzed_lines[index] = _line_result(
-                    line, features, buckets, effective, shadowed, matcher_label, top_priority,
+                    line, features, buckets, matches, inputs.matched_block_text(index, matches),
                 )
                 analyzed_lines[index]["line"] = walked[index].text
         for rule in _fired_wholelog_rules(raw_text, conditional_buckets):
@@ -2907,15 +3009,15 @@ def analyze_log_text(
 
     inputs.mark_blocks(analyzed_lines)
 
-    warnings.extend(_build_alert_rule_warnings(analyzed_lines))
-    wholelog_warnings, wholelog_rule_ids = _build_wholelog_alert_warnings(raw_text, buckets, fired_wholelog)
-    warnings.extend(wholelog_warnings)
-    for entry in analyzed_lines:
-        entry.pop("_alert_descriptions", None)
+    alerts = [alert for entry in analyzed_lines for alert in entry.pop("_alerts")]
+    alerts.extend(_wholelog_alert(rule, raw_text) for rule in fired_wholelog)
+    warnings.extend(_build_alert_warnings(alerts))
 
     status_counts = {status: 0 for status in STATUS_PRECEDENCE}
     for entry in analyzed_lines:
         status_counts[entry["dominant_status"]] += 1
+        if entry["alert_rule_ids"]:
+            status_counts[ClassificationRule.STATUS_ALERT] += 1
 
     summary = {
         "total_lines": len(analyzed_lines),
@@ -2930,7 +3032,7 @@ def analyze_log_text(
         "lines": analyzed_lines,
         "summary": summary,
         "warnings": warnings,
-        "wholelog_rule_ids": list(dict.fromkeys(wholelog_rule_ids)),
+        "wholelog_rule_ids": list(dict.fromkeys(rule.pk for rule in fired_wholelog)),
         "log_type": log_type,
     }
     # Optional, so payloads cached before facts existed stay valid: readers
@@ -2943,8 +3045,8 @@ def analyze_log_text(
 
 def _record_line_facts(facts, index, line, features, buckets, matches, deciding_rule_ids):
     """Record the facts found on analyzed line `index`: by tag sources, from
-    the line's matches of rules without conditions (effective and shadowed;
-    `deciding_rule_ids` those that decide it), and by fact rules."""
+    the line's matches of rules without conditions (`deciding_rule_ids`:
+    those that decide it, and the alerts), and by fact rules."""
     tag_sources = buckets.get("__fact_tag_sources") or {}
     if tag_sources and matches:
         _record_tag_source_facts(facts, index, deciding_rule_ids, matches, tag_sources)
@@ -2997,9 +3099,10 @@ def find_line_facts(facts, inputs, index, buckets, tag_finder=None):
     features = inputs.features[index]
     text = inputs.texts[index]
     flat = inputs.line_matches(index, text, buckets)
-    effective, shadowed, _label, _priority = _split_by_priority(flat)
-    deciding = _deciding_rule_ids(effective)
-    _record_line_facts(facts, index, text, features, buckets, effective + shadowed, deciding)
+    verdict_matches, alert_matches = _split_alerts(flat)
+    effective, _shadowed, _label, _priority = _split_by_priority(verdict_matches)
+    deciding = _deciding_rule_ids(effective) + [rule.pk for rule, _reason, _matcher in alert_matches]
+    _record_line_facts(facts, index, text, features, buckets, flat, deciding)
     if tag_finder is not None:
         tag_finder.record_line(facts, index, deciding)
 

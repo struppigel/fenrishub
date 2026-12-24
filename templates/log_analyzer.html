@@ -236,12 +236,7 @@
         font-size: 12px;
     }
 
-    /* Which related log an alert comes from. */
-    .analysis-warning-source {
-        margin-top: 4px;
-        font-size: 12px;
-    }
-
+    /* Which related log an alert comes from, in its title. */
     .analysis-warning-source a {
         color: inherit;
         text-decoration: none;
@@ -408,7 +403,7 @@
         <span class="legend-item" data-status-class="status-b" style="color: var(--la-status-b);"><strong>B</strong> malware <span class="legend-count">(0)</span></span>
         <span class="legend-item" data-status-class="status-p" style="color: var(--la-status-p);"><strong>P</strong> PUP <span class="legend-count">(0)</span></span>
         <span class="legend-item" data-status-class="status-c" style="color: var(--la-status-c);"><strong>C</strong> clean <span class="legend-count">(0)</span></span>
-        <span class="legend-item" data-status-class="status-a" style="color: var(--la-status-a);"><strong>A</strong> alert <span class="legend-count">(0)</span></span>
+        <span class="legend-item" data-count-class="status-a" title="lines an alert rule matched, on top of their status" style="color: var(--la-status-a);"><strong>A</strong> alert <span class="legend-count">(0)</span></span>
         <span class="legend-item" data-status-class="status-w" style="color: var(--la-status-w);"><strong>!</strong> warning <span class="legend-count">(0)</span></span>
         <span class="legend-item" data-status-class="status-g" style="color: var(--la-status-g);"><strong>G</strong> grayware <span class="legend-count">(0)</span></span>
         <span class="legend-item" data-status-class="status-s" style="color: var(--la-status-s);"><strong>S</strong> security <span class="legend-count">(0)</span></span>

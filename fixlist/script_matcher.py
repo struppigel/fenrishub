@@ -33,6 +33,14 @@ Built-in helpers (see :func:`_helpers`):
 
     result = any(looks_random(stem(path)) for path in filepaths())
 
+An alert rule's script can also hand data to its description (``alert_text``): it
+sets ``groups`` to a ``re`` match, a dict or a list of texts, or a list of those
+for several hits; ``{1}``, ``{name}`` and ``{MATCH}`` in the description show them.
+
+    m = re.search(r"Device, (?P<disk>\\S+), has a bad block", line)
+    result = bool(m)
+    groups = m
+
 Residual risk: an in-process sandbox cannot hard-kill a CPU-bound loop, and the
 exposed stdlib ``re`` can backtrack catastrophically (unlike the regex *rule type*,
 which uses linear-time re2). :func:`evaluate_script` runs the snippet against
@@ -90,6 +98,7 @@ def _inplacevar(op, var, expr):
 SCRIPT_TIMEOUT_MS = 50.0
 
 _RESULT_VAR = "result"
+_GROUPS_VAR = "groups"
 _TIMEOUT_SENTINEL = object()
 
 
@@ -252,6 +261,18 @@ def run_script(code, text: str, var_name: str = "line", features=None) -> tuple[
     except Exception as exc:  # noqa: BLE001 - untrusted code; never propagate
         return False, f"{type(exc).__name__}: {exc}"
     return _interpret(namespace.get(_RESULT_VAR)), None
+
+
+def script_groups(code, text: str, var_name: str = "line", features=None):
+    """What the snippet sets ``groups`` to on ``text`` (see ``alert_text``), or
+    None. Runs the snippet again, so it is only asked of rules that matched and
+    show data. Never raises."""
+    namespace = _make_globals(text, var_name, features)
+    try:
+        exec(code, namespace)
+    except Exception:  # noqa: BLE001 - untrusted code; never propagate
+        return None
+    return namespace.get(_GROUPS_VAR)
 
 
 def _run_with_timeout(fn, timeout_ms: float):
