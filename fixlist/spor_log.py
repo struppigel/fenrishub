@@ -1187,6 +1187,26 @@ def persistence_identity(item):
     return kind, name[:300]
 
 
+# SUMMARY findings about a service or a task: "service installed: <name>: C:\...",
+# "service <name> (auto): C:\...", "task \<name> (hidden): C:\...".
+_FINDING_RES = (
+    ('svc', re.compile(r'^service installed: (.{1,200}?): ')),
+    ('svc', re.compile(
+        r'^service (.{1,200}?) \((?:auto|demand|boot|system|manual|disabled|delayed[^)]{0,20}|\?)\): ')),
+    ('task', re.compile(r'^task (\\.{1,300}?)(?: \(hidden\)| \(only in the registry\))?: ')),
+)
+
+
+def finding_identity(text):
+    """(kind, name, what follows the name) of a SUMMARY finding about a
+    service (`svc`) or a `task`, else None."""
+    for kind, pattern in _FINDING_RES:
+        m = pattern.match(text)
+        if m:
+            return kind, m.group(1), text[m.end():]
+    return None
+
+
 def _outside_folder(program, rest):
     """SOFTWARE: the program an Uninstall entry shows lies outside its install
     folder (a Steam game pointing at steam.exe, a shared uninstaller)."""

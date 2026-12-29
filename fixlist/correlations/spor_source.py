@@ -300,11 +300,8 @@ def _text_path(text, known=None):
 
 # SUMMARY findings and Autodetect lines about a persistence entry or an
 # installed program, not (only) a file: "service installed: <name>: ...",
-# "service <name> (auto): ...", "task \<name>: ...", "installed program X,
-# key HKLM-x32\...\{GUID}", "... product code {GUID}".
-_SERVICE_INSTALLED_RE = re.compile(r'^service installed: (.{1,200}?): ')
-_SERVICE_START_RE = re.compile(r'^service (.{1,200}?) \((?:auto|demand|boot|system|manual|disabled|delayed[^)]{0,20}|\?)\): ')
-_TASK_ITEM_RE = re.compile(r'^task (\\.{1,300}?)(?: \(hidden\))?: ')
+# "service <name> (auto): ...", "task \<name>: ..." (spor_log.finding_identity),
+# "installed program X, key HKLM-x32\...\{GUID}", "... product code {GUID}".
 _SOFTWARE_KEY_RE = re.compile(r'\bkey (HK[A-Z]{1,4}(?:-x32)?\\\.\.\.\\[^;,\r\n]{1,300}?)(?= => |; |, |$)')
 _PRODUCT_CODE_RE = re.compile(r'\bproduct code (\{[0-9A-Fa-f-]{36}\})')
 # TIMELINE task and service events: "task \<name> created" (details of a file's
@@ -318,13 +315,11 @@ def _entry_keys(text):
     """The typed keys (svc: / task: / uninstall: / msi:) of a SUMMARY or
     Autodetect line's text."""
     keys = []
-    for pattern, kind in ((_SERVICE_INSTALLED_RE, 'svc'), (_SERVICE_START_RE, 'svc'), (_TASK_ITEM_RE, 'task')):
-        m = pattern.match(text)
-        if m:
-            key = identity_key(kind, m.group(1))
-            if key:
-                keys.append(key)
-            break
+    finding = spor_log.finding_identity(text)
+    if finding:
+        key = identity_key(finding[0], finding[1])
+        if key:
+            keys.append(key)
     m = _SOFTWARE_KEY_RE.search(text)
     if m:
         keys.extend(sorted(software_keys(m.group(1))))

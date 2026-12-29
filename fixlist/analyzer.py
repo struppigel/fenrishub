@@ -2932,7 +2932,8 @@ def log_inputs(raw_text, log_type, buckets) -> LogInputs:
 #    block_entry_type on the lines of blocks.
 # 6: alert rules never decide a verdict: alert_rule_ids and verdict_colors_line
 #    per line, status_counts["A"] counts lines with an alert on top of the verdicts.
-ANALYSIS_PAYLOAD_FORMAT = 6
+# 7: SUMMARY lines about a service or task have their program as path.
+ANALYSIS_PAYLOAD_FORMAT = 7
 
 
 def analyze_log_text(

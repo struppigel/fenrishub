@@ -13,7 +13,7 @@ hashes, versions or counts. Lines of other files below an entry (`module:`,
 
 Spor 0.7.0 and later only (LOG-FORMAT.md in Spor's docs); entries are read
 from the text alone, so rule creation, re-parsing and analysis agree. The
-analyzer asks for them in Spor logs only. Pure functions, no app imports.
+analyzer asks for them in Spor logs only. Pure functions, no database.
 """
 
 import ntpath
@@ -23,6 +23,7 @@ from typing import NamedTuple
 from . import frst_extractors as ex
 from . import log_layout
 from . import spor_log as sl
+from .correlation_keys import is_host_of_line
 
 # Every entry_type parse_block produces (a test checks the module's literals).
 SPOR_ENTRY_TYPES = (
@@ -331,12 +332,32 @@ def _clean_path(path):
     return sl.folder_path(path)
 
 
+def _finding_path(item):
+    """The program of a SUMMARY "[Persistence]" line about a service or a task
+    ("task \\X: C:\\a.exe"), '' for others (a side-loading line names several
+    files). For svchost.exe its DLL ("..., dll C:\\x.dll"). A command host
+    (powershell.exe, svchost.exe without a DLL) is not what the line is about:
+    a clean rule for it must not make the finding clean."""
+    if item.tag_list != ['Persistence']:
+        return ''
+    finding = sl.finding_identity(item.item)
+    if not finding:
+        return ''
+    target = finding[2]
+    path = sl.path_at(target)
+    if ntpath.basename(path).lower() == 'svchost.exe':
+        _program_text, mark, dll = target.partition(', dll ')
+        if mark:
+            path = sl.path_at(dll)
+    return '' if is_host_of_line(ex.path_key(path)) else path
+
+
 def _item_path(item):
     if not item.trusted:
         return ''
     if sl.is_path(item.item):
         return _clean_path(sl.path_at(item.item) or item.item)
-    return _clean_path(sl.path_at(item.rest))
+    return _clean_path(sl.path_at(item.rest) or _finding_path(item))
 
 
 _TIMED_VALUE_RE = re.compile(r'^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d ')
@@ -344,7 +365,8 @@ _TIMED_VALUE_RE = re.compile(r'^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d ')
 
 def line_path(text, *, sub_line=None):
     """The one path a stripped Spor line names, '' for none: an item line's
-    item, else its target; a sub-line's value ("loaded: C:\\x.dll"). With
+    item, else its target, else the program of a SUMMARY service or task
+    finding; a sub-line's value ("loaded: C:\\x.dll"). With
     `sub_line` None the "key: value" shape decides."""
     text = sl.strip_aggr_mark((text or '').strip())
     if sub_line is None:
