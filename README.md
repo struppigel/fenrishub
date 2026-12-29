@@ -68,7 +68,12 @@ Reusable content blocks owned by a user and optionally shared with other authent
 
 ### ParsedFilepathExclusion
 
-Normalized file paths that should be excluded or treated specially when parsed filepath matching would otherwise create noise.
+File paths (interpreters such as `node.exe`) that say little about the line they are on. For a listed path:
+
+- the path fallback of parsed rules never matches, whatever their status
+- in Spor logs, clean (C) and informational (I) file path rules do not match tasks and services that run with arguments
+
+The admin list has "Add several paths" to paste one path per line.
 
 ## Analyzer Notes
 

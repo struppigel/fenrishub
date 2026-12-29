@@ -13,7 +13,7 @@ hashes, versions or counts. Lines of other files below an entry (`module:`,
 
 Spor 0.7.0 and later only (LOG-FORMAT.md in Spor's docs); entries are read
 from the text alone, so rule creation, re-parsing and analysis agree. The
-analyzer asks for them in Spor logs only. Pure functions, no database.
+analyzer asks for them in Spor logs only. Pure functions, no app imports.
 """
 
 import ntpath
@@ -23,7 +23,6 @@ from typing import NamedTuple
 from . import frst_extractors as ex
 from . import log_layout
 from . import spor_log as sl
-from .correlation_keys import is_host_of_line
 
 # Every entry_type parse_block produces (a test checks the module's literals).
 SPOR_ENTRY_TYPES = (
@@ -335,21 +334,48 @@ def _clean_path(path):
 def _finding_path(item):
     """The program of a SUMMARY "[Persistence]" line about a service or a task
     ("task \\X: C:\\a.exe"), '' for others (a side-loading line names several
-    files). For svchost.exe its DLL ("..., dll C:\\x.dll"). A command host
-    (powershell.exe, svchost.exe without a DLL) is not what the line is about:
-    a clean rule for it must not make the finding clean."""
+    files). For svchost.exe its DLL ("..., dll C:\\x.dll")."""
     if item.tag_list != ['Persistence']:
         return ''
     finding = sl.finding_identity(item.item)
     if not finding:
         return ''
     target = finding[2]
-    path = sl.path_at(target)
-    if ntpath.basename(path).lower() == 'svchost.exe':
+    if ntpath.basename(sl.path_at(target)).lower() == 'svchost.exe':
         _program_text, mark, dll = target.partition(', dll ')
         if mark:
-            path = sl.path_at(dll)
-    return '' if is_host_of_line(ex.path_key(path)) else path
+            target = dll
+    return sl.program_at(target)
+
+
+_ARGUMENTS_RE = re.compile(r'(?:^|[;,] )arguments ')
+
+
+def argument_lines(texts, item=None):
+    """Per stripped line of a block: whether it names the program of a task
+    or service that runs with arguments (PERSISTENCE entries and SUMMARY
+    findings; a task's further "action:" on its own line). There a program
+    says little about the entry: node.exe may run any script. `item` is the
+    first line's split, when known."""
+    found = [False] * len(texts)
+    if not texts or not _is_item_text(texts[0]):
+        return found
+    if not _SUB_RE.match(texts[0]):
+        item = item or split(texts[0])
+        kind = item.tag_list[0] if item.tag_list else ''
+        if kind not in _SERVICE_KINDS and kind != 'task' and not (
+            item.tag_list == ['Persistence'] and sl.finding_identity(item.item)
+        ):
+            return found
+        if _ARGUMENTS_RE.search(item.rest) or _sub(_subs(texts[1:]), 'arguments'):
+            found[0] = True
+    for number, text in enumerate(texts):
+        m = _SUB_RE.match(text)
+        if m and m.group(1) == 'program':
+            found[number] = found[0] and number > 0
+        elif m and m.group(1) == 'action':
+            found[number] = ' => arguments ' in text
+    return found
 
 
 def _item_path(item):
@@ -422,6 +448,7 @@ class SporLines(NamedTuple):
     entries_by_block: dict      # block id -> (FrstEntry,)
     path_by_index: list         # analyzed-line index -> path or ''
     in_entry: list              # analyzed-line index -> part of its block's entry (is_entry_line)
+    with_arguments: list        # analyzed-line index -> a task's or service's program with arguments (argument_lines)
 
 
 def analyze_lines(walked, structure):
@@ -431,10 +458,11 @@ def analyze_lines(walked, structure):
     count = len(walked)
     paths = [''] * count
     in_entry = [True] * count
+    with_arguments = [False] * count
     entries = {}
     version = log_version([item.text for item in walked])
     if version is not None and version < MIN_VERSION:
-        return SporLines(entries, paths, in_entry)
+        return SporLines(entries, paths, in_entry, with_arguments)
     for block, indexes in log_layout.block_members(structure).items():
         first = indexes[0]
         texts = [sl.strip_aggr_mark(walked[index].text) for index in indexes]
@@ -444,8 +472,10 @@ def analyze_lines(walked, structure):
             entry = _parse_item(item, texts)
             if entry is not None:
                 entries[block] = (entry,)
+            for index, found in zip(indexes, argument_lines(texts, item)):
+                with_arguments[index] = found
         for index in indexes[1:]:
             text = walked[index].text
             paths[index] = line_path(text, sub_line=True)
             in_entry[index] = is_entry_line(text, sub_line=True)
-    return SporLines(entries, paths, in_entry)
+    return SporLines(entries, paths, in_entry, with_arguments)

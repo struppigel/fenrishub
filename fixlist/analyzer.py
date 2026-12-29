@@ -799,7 +799,9 @@ def parse_rule_for_line(line: str, status: str, source_name: str = "", *, log_ty
     if parsed and parsed["match_type"] in (ClassificationRule.MATCH_EXACT, ClassificationRule.MATCH_FILEPATH):
         sub_line = lines.index(line_value) > 0 if line_value in lines else None
         path = spor_extractors.line_path(line_value, sub_line=sub_line)
-        if path and path != parsed.get("filepath"):
+        # A clean rule for an excluded path would not match this very line.
+        excluded = spor_extractors.argument_lines([line_value])[0] and is_excluded_path_rule(status, ex.path_key(path))
+        if path and path != parsed.get("filepath") and not excluded:
             return parse_rule_line(f"FILEPATH:{path}", status, source_name)
     return parsed
 
@@ -1630,7 +1632,9 @@ def _index_rules(buckets, rules, *, require_status=True, filepath_fallback=True)
     _build_parsed_entry_index(buckets)
     _index_line_lookups(buckets)
     _build_regex_matchers(buckets, pending_regex_rules)
-    buckets["__block"] = _index_block_rules(block_rules) if block_rules else None
+    buckets["__block"] = (
+        _index_block_rules(block_rules, buckets["__parsed_filepath_exclusions"]) if block_rules else None
+    )
 
 
 def _is_alert(rule) -> bool:
@@ -1649,8 +1653,9 @@ def _is_block_rule(rule) -> bool:
     )
 
 
-def _index_block_rules(rules_with_paths) -> dict:
-    """The matcher set of the block rules: (rule, its normalized path) pairs.
+def _index_block_rules(rules_with_paths, exclusions=frozenset()) -> dict:
+    """The matcher set of the block rules: (rule, its normalized path) pairs,
+    and the file path `exclusions` (is_excluded_path_rule).
 
     A block rule tests a block's text (log_layout.normalize_block_text: its
     lines stripped, joined by line breaks): exact rules the whole text, substring
@@ -1666,6 +1671,7 @@ def _index_block_rules(rules_with_paths) -> dict:
         "regex_set_rules": [],
         "parsed": {},
         "filepath": {},
+        "exclusions": exclusions,
     }
     regex_rules = []
     for rule, rule_path in rules_with_paths:
@@ -2220,6 +2226,9 @@ class LineFeatures(NamedTuple):
     # its lines. Block rules match it; it gives every line of the block its
     # parsed type (only_entry_types, tags).
     block_entries: tuple = ()
+    # Spor logs: the path is the program of a task or service that runs with
+    # arguments (spor_extractors.argument_lines), see _is_excluded_path_rule.
+    with_arguments: bool = False
 
     @property
     def parsed_entry(self):
@@ -2237,16 +2246,21 @@ class LineFeatures(NamedTuple):
 
 
 def line_features(line: str, *, spor: bool = False, block_entries: tuple = (), spor_path=None,
-                  sub_line=None) -> LineFeatures:
+                  sub_line=None, with_arguments=None) -> LineFeatures:
     """The features of `line`. In a Spor log (`spor`) its path is its Spor
     path (`spor_path`, else spor_extractors.line_path; `sub_line` says
     whether it is an indented line of its block, None: guessed), with FRST's
-    reading as a fallback, and `block_entries` are its block's entries."""
+    reading as a fallback, `block_entries` are its block's entries and
+    `with_arguments` is its LineFeatures field (None: read from the line)."""
     frst_path = ex.extract_any_frst_path(line)
     if spor:
         if spor_path is None:
             spor_path = spor_extractors.line_path(line, sub_line=sub_line)
-        return LineFeatures(tuple(ex.iter_frst_entries(line)), spor_path or frst_path, tuple(block_entries))
+        if with_arguments is None:
+            with_arguments = spor_extractors.argument_lines([line])[0]
+        return LineFeatures(
+            tuple(ex.iter_frst_entries(line)), spor_path or frst_path, tuple(block_entries), with_arguments,
+        )
     return LineFeatures(tuple(ex.iter_frst_entries(line)), frst_path)
 
 
@@ -2257,6 +2271,7 @@ class BlockFeatures(NamedTuple):
     paths: frozenset     # ex.path_key of every line's path
     entry_types: frozenset
     label: str           # "L4" or "L4-L6", for match reasons
+    argument_paths: frozenset = frozenset()   # those of `paths` only lines `with_arguments` name
 
 
 def block_features(texts, features, line_nos=None) -> BlockFeatures:
@@ -2266,6 +2281,9 @@ def block_features(texts, features, line_nos=None) -> BlockFeatures:
     for feature in features:
         entries.extend(feature.parsed_entries)
     paths = frozenset(ex.path_key(feature.filepath) for feature in features if feature.filepath)
+    argument_paths = paths - {
+        ex.path_key(feature.filepath) for feature in features if feature.filepath and not feature.with_arguments
+    }
     if line_nos:
         first, last = line_nos[0], line_nos[-1]
         label = f"L{first}" if first == last else f"L{first}-L{last}"
@@ -2273,7 +2291,24 @@ def block_features(texts, features, line_nos=None) -> BlockFeatures:
         label = ""
     return BlockFeatures(
         "\n".join(texts), tuple(entries), paths, frozenset(entry.entry_type for entry in entries), label,
+        argument_paths,
     )
+
+
+# Statuses of file path rules the exclusion list (ParsedFilepathExclusion)
+# keeps off the tasks and services of Spor logs that run with arguments.
+_EXCLUDED_PATH_RULE_STATUSES = frozenset({ClassificationRule.STATUS_CLEAN, ClassificationRule.STATUS_INFO})
+
+
+def is_excluded_path_rule(status, path_key, exclusions=None) -> bool:
+    """Whether a file path rule of `status` for `path_key` must not match a
+    task or service with arguments (LineFeatures.with_arguments): the path is
+    on the exclusion list (an interpreter: node.exe being clean says nothing
+    about the script it runs). Malware, PUP, warning, ... rules still match.
+    `exclusions` are read from the database when not given."""
+    if status not in _EXCLUDED_PATH_RULE_STATUSES or not path_key:
+        return False
+    return path_key in (_load_parsed_filepath_exclusions() if exclusions is None else exclusions)
 
 
 def _flat_block_matches(block: BlockFeatures, block_buckets, exclude_rule_id=None) -> list[tuple]:
@@ -2302,6 +2337,8 @@ def _flat_block_matches(block: BlockFeatures, block_buckets, exclude_rule_id=Non
             add(rule, f"matched {entry.entry_type or 'parsed'} entry")
     for path in block.paths:
         for rule in block_buckets["filepath"].get(path, ()):
+            if path in block.argument_paths and is_excluded_path_rule(rule.status, path, block_buckets["exclusions"]):
+                continue
             add(rule, "found matching normalized path")
     for rule in block_buckets["substring"]:
         if rule.source_text in block.text:
@@ -2474,6 +2511,8 @@ def _collect_match_groups_for_line(line: str, buckets, features: LineFeatures | 
         exclusions = buckets["__parsed_filepath_exclusions"]
         for rule, rule_path, parsed_fallback in buckets["__filepath_index"].get(normalized, ()):
             if parsed_fallback and rule_path in exclusions:
+                continue
+            if features.with_arguments and is_excluded_path_rule(getattr(rule, "status", None), rule_path, exclusions):
                 continue
             groups["filepath"].append((rule, "found matching normalized path", "filepath"))
 
@@ -2676,9 +2715,10 @@ def single_block_inputs(line: str, log_type=None, block_lines=None, *, read_entr
     if spor and block_lines and read_entry:
         entry = spor_extractors.parse_block(texts)
         block_entries = (entry,) if entry is not None else ()
+    with_arguments = spor_extractors.argument_lines(texts) if spor else ()
     features = [
         line_features(
-            text, spor=True, sub_line=number > 0,
+            text, spor=True, sub_line=number > 0, with_arguments=with_arguments[number],
             block_entries=block_entries if spor_extractors.is_entry_line(text, sub_line=number > 0) else (),
         ) if spor
         else line_features(text)
@@ -2828,7 +2868,10 @@ class LogInputs:
             # another file ("module:", "file:") is an item of its own.
             block = self.structure.block_of[index]
             entries = spor_lines.entries_by_block.get(block, ()) if spor_lines.in_entry[index] else ()
-            return line_features(text, spor=True, block_entries=entries, spor_path=spor_lines.path_by_index[index])
+            return line_features(
+                text, spor=True, block_entries=entries, spor_path=spor_lines.path_by_index[index],
+                with_arguments=spor_lines.with_arguments[index],
+            )
 
         self.features = _LazyFeatures(compute, len(self.walked))
         self.block_entry_of = spor_lines.entries_by_block if spor_lines is not None else {}
@@ -2933,7 +2976,9 @@ def log_inputs(raw_text, log_type, buckets) -> LogInputs:
 # 6: alert rules never decide a verdict: alert_rule_ids and verdict_colors_line
 #    per line, status_counts["A"] counts lines with an alert on top of the verdicts.
 # 7: SUMMARY lines about a service or task have their program as path.
-ANALYSIS_PAYLOAD_FORMAT = 7
+# 8: the path exclusion list covers clean and informational path rules on
+#    Spor tasks and services with arguments.
+ANALYSIS_PAYLOAD_FORMAT = 8
 
 
 def analyze_log_text(

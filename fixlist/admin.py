@@ -18,6 +18,7 @@ from .analyzer import (
     invalidate_rule_buckets_cache,
     reparse_rules,
 )
+from .frst_extractors import path_key
 from .rule_sets import invalidate_for_rule_owner, set_forced_private
 from .tagging import auto_tag_rules
 from .upload_utils import start_reanalysis_process, start_rebuild_rows_process
@@ -59,6 +60,52 @@ from .models import (
     UploadedLogAnalysis,
     UserProfile,
 )
+
+
+def _listed_exclusions(exclude_pk=None) -> dict:
+    """{path key: ParsedFilepathExclusion} of the list. Keyed by path_key, not
+    by the stored text: a row saved under an older normalization counts too."""
+    return {path_key(row.normalized_filepath): row
+            for row in ParsedFilepathExclusion.objects.exclude(pk=exclude_pk)}
+
+
+class PathExclusionForm(forms.ModelForm):
+    """One exclusion; a path that is in the list already is refused by name."""
+
+    def clean_normalized_filepath(self):
+        key = path_key(self.cleaned_data['normalized_filepath'])
+        listed = _listed_exclusions(self.instance.pk).get(key)
+        if listed is not None:
+            state = '' if listed.is_enabled else ' (disabled)'
+            raise forms.ValidationError(f'Already in the list{state}: {listed.normalized_filepath}')
+        return key
+
+
+class PathExclusionsAddForm(forms.Form):
+    paths = forms.CharField(
+        widget=forms.Textarea(attrs={'rows': 18, 'cols': 100}),
+        help_text='One full file path per line. Case does not matter, and the user name in a path is ignored.',
+    )
+    note = forms.CharField(required=False, max_length=500, help_text='Saved with every path added.')
+
+    def clean_paths(self):
+        """The paths in the form the list stores them, each once."""
+        keys = {}
+        invalid = []
+        for line in self.cleaned_data['paths'].splitlines():
+            text = line.strip().strip('"').strip()
+            if not text:
+                continue
+            key = path_key(text)
+            if re.match(r'(?:[a-z]:\\|\\\\|%[^%]+%\\).', key):
+                keys[key] = None
+            else:
+                invalid.append(text[:200])
+        if invalid:
+            raise forms.ValidationError(
+                [f'Not a full file path: {text}' for text in invalid[:20]]
+            )
+        return list(keys)
 
 
 class RuleImportForm(forms.Form):
@@ -1205,11 +1252,65 @@ class InfectionCaseNoteAdmin(admin.ModelAdmin):
 
 @admin.register(ParsedFilepathExclusion)
 class ParsedFilepathExclusionAdmin(admin.ModelAdmin):
+    form = PathExclusionForm
+    change_list_template = 'admin/fixlist/parsedfilepathexclusion/change_list.html'
     list_display = ('normalized_filepath', 'is_enabled', 'updated_at')
     list_filter = ('is_enabled',)
     search_fields = ('normalized_filepath', 'note')
     readonly_fields = ('created_at', 'updated_at')
     fields = ('normalized_filepath', 'note', 'is_enabled', 'created_at', 'updated_at')
+
+    # The exclusions are part of the analyzer's rule buckets: drop them on every change.
+    def save_model(self, request, obj, form, change):
+        super().save_model(request, obj, form, change)
+        invalidate_rule_buckets_cache(None)
+
+    def delete_model(self, request, obj):
+        super().delete_model(request, obj)
+        invalidate_rule_buckets_cache(None)
+
+    def delete_queryset(self, request, queryset):
+        super().delete_queryset(request, queryset)
+        invalidate_rule_buckets_cache(None)
+
+    def get_urls(self):
+        return [
+            path(
+                'add-several/',
+                self.admin_site.admin_view(self.add_several_view),
+                name='fixlist_parsedfilepathexclusion_add_several',
+            ),
+        ] + super().get_urls()
+
+    def add_several_view(self, request):
+        """Add one exclusion per pasted line; paths already listed are left as they are."""
+        if not self.has_add_permission(request):
+            raise PermissionDenied
+        form = PathExclusionsAddForm(request.POST or None)
+        if request.method == 'POST' and form.is_valid():
+            paths = form.cleaned_data['paths']
+            rows = _listed_exclusions()
+            listed = [rows[file_path] for file_path in paths if file_path in rows]
+            with transaction.atomic():
+                for file_path in paths:
+                    if file_path not in rows:
+                        added = ParsedFilepathExclusion.objects.create(
+                            normalized_filepath=file_path, note=form.cleaned_data['note'],
+                        )
+                        self.log_addition(request, added, 'Added with several paths.')
+            invalidate_rule_buckets_cache(None)
+            self.message_user(request, f'{len(paths) - len(listed)} added, {len(listed)} already in the list.')
+            if listed:
+                self.message_user(
+                    request,
+                    'Already in the list: ' + ', '.join(
+                        row.normalized_filepath + ('' if row.is_enabled else ' (disabled)') for row in listed
+                    ),
+                    level=messages.WARNING,
+                )
+            return HttpResponseRedirect(reverse('admin:fixlist_parsedfilepathexclusion_changelist'))
+        context = {**_admin_page_context(self, request, 'Add several file path exclusions'), 'form': form}
+        return TemplateResponse(request, 'admin/fixlist/parsedfilepathexclusion/add_several.html', context)
 
 
 @admin.register(UserProfile)

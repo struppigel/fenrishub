@@ -29,6 +29,7 @@ from .analyzer import (
     finds_facts,
     find_substring_ranges,
     inspect_line_matches,
+    is_excluded_path_rule,
     line_features,
     load_tag_finder,
     log_inputs,
@@ -530,6 +531,8 @@ def _compile_pattern(source_text: str, status: str, match_type: str, match_unit:
         'script_code': script_code,
         'rule_entry': rule_entry,
         'rule_norm_path': rule_norm_path,
+        # Never matches a Spor task or service with arguments (exclusion list).
+        'path_excluded': is_excluded_path_rule(status, rule_norm_path),
     }
 
 
@@ -545,7 +548,8 @@ def _match_block(pattern: dict, match_type: str, block) -> bool:
     if match_type == 'parsed':
         return pattern['rule_entry'] is not None and pattern['rule_entry'] in block.entries
     if match_type == 'filepath':
-        return bool(pattern['rule_norm_path']) and pattern['rule_norm_path'] in block.paths
+        path = pattern['rule_norm_path']
+        return bool(path) and path in block.paths and not (pattern['path_excluded'] and path in block.argument_paths)
     return False
 
 
@@ -584,7 +588,9 @@ def _match_line(pattern: dict, match_type: str, line: str, features=None) -> dic
         if line_path:
             line_norm = ex.path_key(line_path)
             rule_norm_path = pattern['rule_norm_path']
-            outcome['matched'] = line_norm == rule_norm_path and bool(rule_norm_path)
+            outcome['matched'] = line_norm == rule_norm_path and bool(rule_norm_path) and not (
+                pattern['path_excluded'] and features is not None and features.with_arguments
+            )
             outcome['parsed'] = {'filepath': line_path, 'normalized_filepath': line_norm}
 
     elif match_type == 'script':
@@ -795,7 +801,7 @@ def build_rule_test_results(
     def block_matched(block):
         # By content: blocks read for one line at a time are not kept alive,
         # so their ids can repeat.
-        key = (block.text, block.entries, block.paths)
+        key = (block.text, block.entries, block.paths, block.argument_paths)
         if key not in block_hits:
             block_hits[key] = (
                 any(_match_block(pattern, match_type, block) for pattern in compiled_patterns)

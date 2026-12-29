@@ -46,7 +46,7 @@ logger = logging.getLogger(__name__)
 
 
 # Part of every cache signature: bump it when what is computed changes.
-CORRELATION_VERSION = 25
+CORRELATION_VERSION = 26
 
 
 def _fresh_payload(uploaded_log):

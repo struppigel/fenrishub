@@ -1153,6 +1153,24 @@ path_at = _path_at
 status_after = _status_after
 
 
+def program_at(text):
+    """The path `text` starts with, like path_at, but whole when a folder's
+    name holds ", " ("C:\\Foo, Inc\\e.exe [unsigned]"): it ends at its status,
+    or at its extension when nothing else follows."""
+    path = _path_at(text)
+    if not path:
+        return ''
+    text = normalize_path(text)
+    status = STATUS_RE.search(text)
+    if status:
+        text = text[:status.start()]
+    if text.endswith(SVCHOST_DLL_NOTE):
+        text = text[:-len(SVCHOST_DLL_NOTE)]
+    if _is_lone_path(text) and not _FILE_END_RE.search(path):
+        return text.strip()
+    return path
+
+
 # PERSISTENCE: the entry's kind is its first tag ("[run]", "[service]", ...),
 # never the sub-section title. Run values are named by their "value" detail
 # (a value name can hold backslashes: it is not cut from the key), services,
@@ -1189,19 +1207,27 @@ def persistence_identity(item):
 
 # SUMMARY findings about a service or a task: "service installed: <name>: C:\...",
 # "service <name> (auto): C:\...", "task \<name> (hidden): C:\...".
-_FINDING_RES = (
-    ('svc', re.compile(r'^service installed: (.{1,200}?): ')),
-    ('svc', re.compile(
-        r'^service (.{1,200}?) \((?:auto|demand|boot|system|manual|disabled|delayed[^)]{0,20}|\?)\): ')),
-    ('task', re.compile(r'^task (\\.{1,300}?)(?: \(hidden\)| \(only in the registry\))?: ')),
+_FINDING_SHAPES = (
+    ('svc', r'^service installed: (.{1,200}%s): '),
+    ('svc', r'^service (.{1,200}%s) \((?:auto|demand|boot|system|manual|disabled|delayed[^)]{0,20}|\?)\): '),
+    ('task', r'^task (\\.{1,300}?)(?: \(hidden\)| \(only in the registry\))?: '),
+)
+# A service name may hold ": ", even a path ("Foo: C:\good.exe, x"): it ends at
+# the last ": " in front of a path, the program's own (greedy name). Without a
+# path it ends at the first one. Task names hold no colon.
+_FINDING_PATH_START = r'(?=(?:\\\\\?\\|\\\?\?\\)?[A-Za-z]:\\|\\\\)'
+_FINDING_RES = tuple(
+    (kind, re.compile((shape.replace('%s', '') + _FINDING_PATH_START)), re.compile(shape.replace('%s', '?')))
+    for kind, shape in _FINDING_SHAPES
 )
 
 
 def finding_identity(text):
     """(kind, name, what follows the name) of a SUMMARY finding about a
     service (`svc`) or a `task`, else None."""
-    for kind, pattern in _FINDING_RES:
-        m = pattern.match(text)
+    head = text.partition(' => ')[0]   # no path of the details
+    for kind, with_path, any_text in _FINDING_RES:
+        m = with_path.match(head) or any_text.match(text)
         if m:
             return kind, m.group(1), text[m.end():]
     return None

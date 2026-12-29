@@ -1,0 +1,32 @@
+{% extends "admin/fixlist/classificationrule/import_rules.html" %}
+
+{% block content %}
+<div id="content-main" class="import-rules-page">
+    <p>
+        For programs that say little about the line they are on, such as interpreters.
+        Parsed rules no longer match other lines through these paths. In Spor logs, clean and
+        informational file path rules for them do not match tasks and services with arguments.
+    </p>
+
+    <form method="post" novalidate>
+        {% csrf_token %}
+        {{ form.non_field_errors }}
+        <fieldset class="module aligned">
+            {% for field in form %}
+            <div class="form-row">
+                {{ field.errors }}
+                {{ field.label_tag }}
+                {{ field }}
+                {% if field.help_text %}
+                <div class="help">{{ field.help_text }}</div>
+                {% endif %}
+            </div>
+            {% endfor %}
+        </fieldset>
+        <div class="submit-row">
+            <input type="submit" value="Add paths" class="default">
+            <a href="{% url 'admin:fixlist_parsedfilepathexclusion_changelist' %}" class="button cancel-link">Cancel</a>
+        </div>
+    </form>
+</div>
+{% endblock %}
