@@ -137,6 +137,16 @@ class SporSummaryFindingPathTests(SporSummaryBase):
             ('service E (auto): C:\\Foo, Inc\\e.dll (svchost DLL) [unsigned]', 'C:\\Foo, Inc\\e.dll'),
             (f'service installed: x1: {self.SVCHOST}, dll C:\\Foo, Inc\\e.dll [unsigned]', 'C:\\Foo, Inc\\e.dll'),
             ('task \\Updater: leftover in the registry (no task file, no task data)', ''),
+            (f'Run entry Realtek HD Audio = {self.PROGRAM} [unsigned] <==== !poses-as', self.PROGRAM),
+            (f'Run entry x = C:\\good.exe, y = {self.PROGRAM} [unsigned]', self.PROGRAM),
+            (f'Run entry x = {self.PROGRAM} [unsigned] => arguments -a = C:\\other.exe', self.PROGRAM),
+            (f'Startup item C:\\Users\\Bob\\a.lnk [unsigned] -> {self.PROGRAM} [unsigned]', self.PROGRAM),
+            (f'Startup folder file (not a shortcut): {self.PROGRAM} [unsigned]', self.PROGRAM),
+            ('PowerShell profile C:\\Users\\Bob\\Documents\\profile.ps1 => 1 line that run code',
+             'C:\\Users\\Bob\\Documents\\profile.ps1'),
+            (f'TypeLib HKU\\Bob\\TypeLib\\{{A}}\\1.0\\0\\win32 = {self.PROGRAM} [unsigned] => script: moniker', self.PROGRAM),
+            (f'reset script: {self.PROGRAM} [unsigned] => runs code', self.PROGRAM),
+            ('WMI subscription A -> B => runs C:\\a.exe', ''),
             (f'DLL side-loading: {self.PROGRAM} (signed by X) => side-loads b.dll', ''),
         ):
             with self.subTest(text=text):
@@ -146,6 +156,8 @@ class SporSummaryFindingPathTests(SporSummaryBase):
         self.assertEqual(_entry_keys(f'task \\Up (only in the registry): {self.PROGRAM}'), ['task:up'])
         self.assertEqual(_entry_keys(f'service installed: Foo: Bar: {self.PROGRAM}'), ['svc:foo: bar'])
         self.assertEqual(_entry_keys('service installed: Foo: driver.sys'), ['svc:foo'])
+        self.assertEqual(_entry_keys(f'Run entry Realtek HD = {self.PROGRAM}'), ['run:realtek hd'])
+        self.assertEqual(_entry_keys(f'Startup item C:\\a.lnk -> {self.PROGRAM}'), [])
 
     def test_a_rule_made_from_the_line_is_a_file_path_rule(self):
         rule = parse_rule_for_line(self.LINE, B, log_type='Spor')
@@ -172,6 +184,30 @@ class SporPathExclusionTests(SporSummaryBase):
         self.assertEqual(self._status(self.WITHOUT), 'C')
         self.assertEqual(inspect_line_matches(self.WITH, log_type='Spor')['dominant_status'], '?')
         self.assertEqual(inspect_line_matches(self.WITHOUT, log_type='Spor')['dominant_status'], 'C')
+
+    def test_run_entries_and_startup_items(self):
+        self._rule(self.NODE, 'C')
+        run, startup = f'{self.PREFIX}Run entry U = {self.NODE}', f'{self.PREFIX}Startup item C:\\a.lnk -> {self.NODE}'
+        self.assertEqual([self._status(run), self._status(startup)], ['C', 'C'])
+        ParsedFilepathExclusion.objects.create(normalized_filepath=self.NODE)
+        invalidate_rule_buckets_cache()
+        # older Spor versions do not say whether there are arguments
+        self.assertEqual([self._status(run), self._status(startup)], ['?', '?'])
+        self._rule(self.NODE, B)
+        invalidate_rule_buckets_cache()
+        self.assertEqual([self._status(run), self._status(startup)], [B, B])
+
+    def test_services_with_arguments(self):
+        """Spor 0.24.1: a service's line has its arguments, like a task's."""
+        ParsedFilepathExclusion.objects.create(normalized_filepath=self.NODE)
+        self._rule(self.NODE, 'C')
+        for text, expected in (
+            (f'service E (auto): {self.NODE} => arguments C:\\y\\z.js <==== !unsigned', '?'),
+            (f'service installed: E: {self.NODE} => arguments C:\\y\\z.js; +2 more times since 2026-10-30 02:11', '?'),
+            (f'service installed: E: {self.NODE} => +2 more times since 2026-10-30 02:11', 'C'),
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(self._status(self.PREFIX + text), expected)
 
     def test_malware_rules_still_match(self):
         ParsedFilepathExclusion.objects.create(normalized_filepath=self.NODE)

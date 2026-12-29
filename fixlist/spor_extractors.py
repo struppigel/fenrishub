@@ -332,9 +332,10 @@ def _clean_path(path):
 
 
 def _finding_path(item):
-    """The program of a SUMMARY "[Persistence]" line about a service or a task
-    ("task \\X: C:\\a.exe"), '' for others (a side-loading line names several
-    files). For svchost.exe its DLL ("..., dll C:\\x.dll")."""
+    """The file of a SUMMARY "[Persistence]" line (sl.finding_identity: "task
+    \\X: C:\\a.exe", "Run entry X = C:\\a.exe"), '' for others (a side-loading
+    line names several files). For svchost.exe its DLL ("..., dll C:\\x.dll"),
+    for a Startup item what the shortcut starts."""
     if item.tag_list != ['Persistence']:
         return ''
     finding = sl.finding_identity(item.item)
@@ -349,12 +350,15 @@ def _finding_path(item):
 
 
 _ARGUMENTS_RE = re.compile(r'(?:^|[;,] )arguments ')
+_ARGUMENT_KINDS = _RUN_KINDS | _SERVICE_KINDS | {'task', 'startup'}
 
 
 def argument_lines(texts, item=None):
-    """Per stripped line of a block: whether it names the program of a task
-    or service that runs with arguments (PERSISTENCE entries and SUMMARY
-    findings; a task's further "action:" on its own line). There a program
+    """Per stripped line of a block: whether it names the program of a task,
+    service, Run entry or Startup item that runs with arguments (PERSISTENCE
+    entries and SUMMARY findings; a task's further "action:" on its own line).
+    SUMMARY's Run entries and Startup items always count: before Spor 0.24.1
+    their line did not say whether there are arguments. There a program
     says little about the entry: node.exe may run any script. `item` is the
     first line's split, when known."""
     found = [False] * len(texts)
@@ -363,17 +367,16 @@ def argument_lines(texts, item=None):
     if not _SUB_RE.match(texts[0]):
         item = item or split(texts[0])
         kind = item.tag_list[0] if item.tag_list else ''
-        if kind not in _SERVICE_KINDS and kind != 'task' and not (
-            item.tag_list == ['Persistence'] and sl.finding_identity(item.item)
-        ):
+        finding = sl.finding_identity(item.item) if item.tag_list == ['Persistence'] else None
+        if finding is None and kind not in _ARGUMENT_KINDS:
             return found
-        if _ARGUMENTS_RE.search(item.rest) or _sub(_subs(texts[1:]), 'arguments'):
+        if (finding and finding[0] in ('run', 'startup')) or _ARGUMENTS_RE.search(item.rest) or _sub(_subs(texts[1:]), 'arguments'):
             found[0] = True
     for number, text in enumerate(texts):
         m = _SUB_RE.match(text)
         if m and m.group(1) == 'program':
             found[number] = found[0] and number > 0
-        elif m and m.group(1) == 'action':
+        elif m and m.group(1) in ('action', 'target'):
             found[number] = ' => arguments ' in text
     return found
 
@@ -391,7 +394,7 @@ _TIMED_VALUE_RE = re.compile(r'^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d ')
 
 def line_path(text, *, sub_line=None):
     """The one path a stripped Spor line names, '' for none: an item line's
-    item, else its target, else the program of a SUMMARY service or task
+    item, else its target, else the file of a SUMMARY persistence
     finding; a sub-line's value ("loaded: C:\\x.dll"). With
     `sub_line` None the "key: value" shape decides."""
     text = sl.strip_aggr_mark((text or '').strip())

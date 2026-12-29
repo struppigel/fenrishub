@@ -531,7 +531,7 @@ def _compile_pattern(source_text: str, status: str, match_type: str, match_unit:
         'script_code': script_code,
         'rule_entry': rule_entry,
         'rule_norm_path': rule_norm_path,
-        # Never matches a Spor task or service with arguments (exclusion list).
+        # Never matches a Spor persistence entry with arguments (exclusion list).
         'path_excluded': is_excluded_path_rule(status, rule_norm_path),
     }
 

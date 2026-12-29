@@ -240,8 +240,15 @@ _PATH_STOP_RE = re.compile(r' ?->| ?=>| <|\t|"|, |;(?=\s|$)| \((?!x86\))(?![^()\
 _CLASS_FOR_KIND = {'url': 'hl-url', 'guid': 'hl-guid', 'hash': 'hl-hash'}
 
 
-def _inline(text, base=''):
-    """Tokenize free text: paths, registry keys, GUIDs, URLs, hashes."""
+# Where an unquoted file ends in a command line: at its extension before a blank
+# or a comma ("C:\x\z.js --flag", "C:\x\a.dll,Start"). An extension has a letter
+# first ("C:\Tool 1.2 beta\a.exe" does not end at ".2").
+_COMMAND_FILE_END_RE = re.compile(r'\.[A-Za-z][A-Za-z0-9]{0,4}(?=[\s,]|$)')
+
+
+def _inline(text, base='', command=False):
+    """Tokenize free text: paths, registry keys, GUIDs, URLs, hashes. In a
+    `command` line an unquoted path ends at its file's extension."""
     out = []
     pos = 0
     while True:
@@ -256,6 +263,9 @@ def _inline(text, base=''):
                 end -= 1
             end = max(end, m.end())
             cls = 'hl-reg' if text[start] in 'Hh' else 'hl-path'
+            if command and cls == 'hl-path' and text[start - 1:start] != '"':
+                file_end = _COMMAND_FILE_END_RE.search(text, m.end(), end)
+                end = file_end.end() if file_end else end
         else:
             end = m.end()
             cls = _CLASS_FOR_KIND[kind]
@@ -837,9 +847,19 @@ def _spor_status_class(status):
     return 'hl-dim'
 
 
-def _spor_marked(text, files=False, defender=False, detection=False):
+# Details that are a command line: "C:\a.exe => arguments ...", "...; arguments ...".
+_SPOR_ARGUMENTS_RE = re.compile(r'(?: => |; |, )arguments (?=\S)')
+
+
+def _spor_marked(text, files=False, defender=False, detection=False, command=False):
     """Tokenize the part of a line after its time and tags. `detection`: the
-    rest of a "Defender ...:" item, whose action can follow its " => "."""
+    rest of a "Defender ...:" item, whose action can follow its " => ".
+    `command`: the text is a command line ("arguments:")."""
+    if not command:
+        m = _SPOR_ARGUMENTS_RE.search(text)
+        if m:
+            return (_spor_marked(text[:m.end()], files, defender, detection)
+                    + _spor_marked(text[m.end():], files, defender, detection, command=True))
     out = []
     pos = 0
     for m in _SPOR_MARK_RE.finditer(text):
@@ -848,7 +868,7 @@ def _spor_marked(text, files=False, defender=False, detection=False):
         if m.group('action') and not detection and text.endswith(' => ', 0, m.start()):
             continue   # "=> action ..." of any other line is just its text
         if m.start() > pos:
-            out += _inline(text[pos:m.start()])
+            out += _inline(text[pos:m.start()], command=command)
         if m.group('status'):
             out += [('', ' '), (_spor_status_class(m.group('word')), m.group('status')[1:])]
         elif m.group('sig'):
@@ -860,7 +880,7 @@ def _spor_marked(text, files=False, defender=False, detection=False):
             out += [('hl-key', 'action '), ('hl-sev-' + _action_severity(action), action)]
         pos = m.end()
     if pos < len(text):
-        out += _inline(text[pos:])
+        out += _inline(text[pos:], command=command)
     return out
 
 
@@ -893,7 +913,7 @@ def _spor_flag_tokens(flags_text):
 _SPOR_TAG_CLASS = {'[11708]': 'hl-sev-w', '[1034]': 'hl-dim'}
 
 
-def _spor_item_tokens(text, files=False, defender=False, section='', syntax=False):
+def _spor_item_tokens(text, files=False, defender=False, section='', syntax=False, command=False):
     """Tokens of an item line: time, [tags], the item, status, details, flags.
     A line whose path is made to look like log text (`syntax`:
     spor_log.log_syntax_line) is shown as written: no status or " => " in it
@@ -937,7 +957,7 @@ def _spor_item_tokens(text, files=False, defender=False, section='', syntax=Fals
             tokens += [('', m.group(1)), (_THREAT + defender_severity(threat), threat)]
             text = text[m.end():]
             detection = True
-    return tokens + _spor_marked(text, files, defender, detection) + flag_tokens
+    return tokens + _spor_marked(text, files, defender, detection, command) + flag_tokens
 
 
 def _spor_inline_flag_tokens(text):
@@ -1090,7 +1110,7 @@ def _highlight_spor(lines):
                 # Spor 0.16.0: why a flag that stands for several cases fired, as plain text
                 b.add(_mk(no, [('', lead), ('hl-key', key), ('hl-dim', rest)], cr))
                 continue
-            tokens = _spor_item_tokens(rest, files, defender, section)
+            tokens = _spor_item_tokens(rest, files, defender, section, command=key == 'arguments:')
             if files and key == 'version:':
                 tokens = _spor_thumbprint_tokens(tokens, version_line=True)
             b.add(_mk(no, [('', lead), ('hl-key', key)] + tokens, cr))

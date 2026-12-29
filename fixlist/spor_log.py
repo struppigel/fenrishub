@@ -1205,16 +1205,25 @@ def persistence_identity(item):
     return kind, name[:300]
 
 
-# SUMMARY findings about a service or a task: "service installed: <name>: C:\...",
-# "service <name> (auto): C:\...", "task \<name> (hidden): C:\...".
+# SUMMARY's "[Persistence]" findings about one file, by what is in front of it:
+# "service installed: <name>: C:\...", "service <name> (auto): C:\...",
+# "task \<name> (hidden): C:\...", "Run entry <value> = C:\...", "Startup item
+# <shortcut> -> C:\...", and files without an entry name (kind `file`).
 _FINDING_SHAPES = (
     ('svc', r'^service installed: (.{1,200}%s): '),
     ('svc', r'^service (.{1,200}%s) \((?:auto|demand|boot|system|manual|disabled|delayed[^)]{0,20}|\?)\): '),
     ('task', r'^task (\\.{1,300}?)(?: \(hidden\)| \(only in the registry\))?: '),
+    ('run', r'^Run entry (.{1,200}%s) = '),
+    ('startup', r'^Startup item (.{1,400}%s) -> '),
+    ('file', r'^TypeLib (.{1,400}%s) = '),
+    ('file', r'^(Startup folder file \(not a shortcut\)|reset config|answer file|task copy|registry file|setup script'
+             r'|reset script|program|file): '),
+    ('file', r'^(PowerShell profile) '),
 )
-# A service name may hold ": ", even a path ("Foo: C:\good.exe, x"): it ends at
-# the last ": " in front of a path, the program's own (greedy name). Without a
-# path it ends at the first one. Task names hold no colon.
+# A service or Run value name may hold the separator, even with a path ("Foo:
+# C:\good.exe, x"): it ends at the last one in front of a path, the program's
+# own (greedy name). Without a path it ends at the first one. Task names hold
+# no colon.
 _FINDING_PATH_START = r'(?=(?:\\\\\?\\|\\\?\?\\)?[A-Za-z]:\\|\\\\)'
 _FINDING_RES = tuple(
     (kind, re.compile((shape.replace('%s', '') + _FINDING_PATH_START)), re.compile(shape.replace('%s', '?')))
@@ -1223,8 +1232,9 @@ _FINDING_RES = tuple(
 
 
 def finding_identity(text):
-    """(kind, name, what follows the name) of a SUMMARY finding about a
-    service (`svc`) or a `task`, else None."""
+    """(kind, name, what follows the name) of a SUMMARY persistence finding
+    about one file (_FINDING_SHAPES): `svc`, `task` or `run` with the entry's
+    name, `startup` with the shortcut, `file`; else None."""
     head = text.partition(' => ')[0]   # no path of the details
     for kind, with_path, any_text in _FINDING_RES:
         m = with_path.match(head) or any_text.match(text)

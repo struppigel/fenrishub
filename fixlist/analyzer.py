@@ -2226,8 +2226,8 @@ class LineFeatures(NamedTuple):
     # its lines. Block rules match it; it gives every line of the block its
     # parsed type (only_entry_types, tags).
     block_entries: tuple = ()
-    # Spor logs: the path is the program of a task or service that runs with
-    # arguments (spor_extractors.argument_lines), see _is_excluded_path_rule.
+    # Spor logs: the path is the program of a task, service, Run entry or
+    # Startup item that runs with arguments (spor_extractors.argument_lines), see _is_excluded_path_rule.
     with_arguments: bool = False
 
     @property
@@ -2296,13 +2296,13 @@ def block_features(texts, features, line_nos=None) -> BlockFeatures:
 
 
 # Statuses of file path rules the exclusion list (ParsedFilepathExclusion)
-# keeps off the tasks and services of Spor logs that run with arguments.
+# keeps off the persistence entries of Spor logs that run with arguments.
 _EXCLUDED_PATH_RULE_STATUSES = frozenset({ClassificationRule.STATUS_CLEAN, ClassificationRule.STATUS_INFO})
 
 
 def is_excluded_path_rule(status, path_key, exclusions=None) -> bool:
     """Whether a file path rule of `status` for `path_key` must not match a
-    task or service with arguments (LineFeatures.with_arguments): the path is
+    persistence entry with arguments (LineFeatures.with_arguments): the path is
     on the exclusion list (an interpreter: node.exe being clean says nothing
     about the script it runs). Malware, PUP, warning, ... rules still match.
     `exclusions` are read from the database when not given."""
@@ -2978,7 +2978,8 @@ def log_inputs(raw_text, log_type, buckets) -> LogInputs:
 # 7: SUMMARY lines about a service or task have their program as path.
 # 8: the path exclusion list covers clean and informational path rules on
 #    Spor tasks and services with arguments.
-ANALYSIS_PAYLOAD_FORMAT = 8
+# 9: SUMMARY's Run entry, Startup and other persistence lines have a path too.
+ANALYSIS_PAYLOAD_FORMAT = 9
 
 
 def analyze_log_text(
