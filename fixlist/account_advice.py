@@ -109,12 +109,10 @@ CATALOG = (
             "Sign out every device you don't recognize: https://myaccount.google.com/device-activity. "
             'When in doubt, sign out the infected computer too',
             "Remove apps you don't recognize: https://myaccount.google.com/connections",
-            'Check for malicious scripts, which can keep reading and deleting your emails after you change your password: '
-            'open https://script.google.com and look in **My Projects** and **My Triggers**. If you never used Google '
-            'Apps Script, both should be empty. Pay attention to projects named "Untitled project"',
-            "For every project you didn't create: first open it, click **Deploy** -> **Manage deployments** and archive "
-            'every deployment. Then delete its triggers in **My Triggers**, and finally remove the project in '
-            '**My Projects**. Do this for each of your Google accounts',
+            # TODO: put the Google Apps Script check (script.google.com: My Projects, My Triggers,
+            # deployments) back here once Reddit stops removing posts that contain it as dangerous.
+            # Its text is in commit 3346bcc and still in tools/account_advice. Then also change
+            # test_no_apps_script_steps back.
             "Delete app passwords you didn't create: https://myaccount.google.com/apppasswords",
             'In Gmail, click the **gear icon** -> **See all settings** -> **Filters and Blocked Addresses**. Delete every '
             "filter you didn't create, especially filters that delete, archive or mark as read emails from Google, "

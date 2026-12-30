@@ -88,9 +88,12 @@ class AccountAdviceTests(TestCase):
         onedrive = rf'Microsoft OneDrive (HKU\{SID}\...\OneDriveSetup.exe) (Version: 24.226 - Microsoft Corporation)'
         advice = _advice(CHROME, onedrive)
         self.assertEqual(_keys(advice), ['google', 'microsoft'])
-        for step in ('passkey', '**Disable forwarding**', '**Trash**', 'https://script.google.com',
-                     '**My Triggers**', '**Manage deployments**'):
+        for step in ('passkey', '**Disable forwarding**', '**Trash**'):
             self.assertIn(step, advice['text'])
+
+    def test_no_apps_script_steps(self):
+        # Reddit removes posts with these steps as dangerous.
+        self.assertNotIn('script.google.com', _advice(CHROME)['text'])
 
     def test_samsung_account_apps(self):
         package = (r'Samsung Flow -> C:\Program Files\WindowsApps'
@@ -103,7 +106,6 @@ class AccountAdviceTests(TestCase):
         advice = _advice(_program('7-Zip 24.08 (x64)'), 'random line')
         self.assertEqual(advice['sections'], [{'key': 'google', 'title': '**Google / Gmail**', 'found': []}])
         self.assertTrue(advice['text'].startswith('**Google / Gmail**\n\n* '))
-        self.assertIn('https://script.google.com', advice['text'])
 
     def test_google_section_appears_once_when_chrome_is_found(self):
         advice = _advice(CHROME)
