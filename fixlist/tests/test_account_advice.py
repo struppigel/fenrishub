@@ -84,7 +84,8 @@ class AccountAdviceTests(TestCase):
         onedrive = rf'Microsoft OneDrive (HKU\{SID}\...\OneDriveSetup.exe) (Version: 24.226 - Microsoft Corporation)'
         advice = _advice(CHROME, onedrive)
         self.assertEqual(_keys(advice), ['google', 'microsoft'])
-        for step in ('passkey', '**Disable forwarding**', '**Trash**'):
+        for step in ('passkey', '**Disable forwarding**', '**Trash**', 'https://script.google.com',
+                     '**My Triggers**', '**Manage deployments**'):
             self.assertIn(step, advice['text'])
 
     def test_samsung_account_apps(self):
