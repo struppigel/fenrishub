@@ -970,6 +970,9 @@ def _history_headers(upload_id, lines, index):
         history = ''   # of the header above, until the next "---" header
         for at in range(start + 1, end):
             body = lines[at].rstrip('\r').strip()
+            if spor_log.FLAGS_MARK in body:
+                # Only after flags: a command can end in " ~" itself ("cd ~", unquoted before Spor 0.10.0).
+                body = spor_log.strip_aggr_mark(body)
             if body.startswith('---'):
                 history = ''
                 if body.startswith('--- PowerShell console history'):
@@ -1137,11 +1140,13 @@ def _loaded_links(loaded_files, index, by_line):
 # "=> thumbprint <SHA-1>; valid ..." of a root certificate line (DEFENDER's
 # "Root certificates added", Spor 0.9.0, and its SUMMARY line).
 _ROOT_THUMBPRINT_RE = re.compile(r'(?:^|; )thumbprint ([0-9A-Fa-f]{40})(?=;|$)')
-# The flags of a root certificate line (Spor Security.RootFlag): an older custom
-# root, one added in the time window, one named like Windows' own.
+# The flags of a root certificate line. Since Spor 0.25.0 they add up
+# (Security.RootFlags): !custom-root on every one, !new-root when it was added in
+# the time window, !poses-as when it is named like one of Windows' own. Before,
+# a line had one of them, with !root-cert for the time window.
 # Spor 0.16.0 merged !fake-root into !poses-as: a line counts only with a
 # "thumbprint" (_ROOT_THUMBPRINT_RE), which program lines do not have.
-ROOT_CERT_FLAGS = frozenset({'!custom-root', '!root-cert', '!fake-root', '!poses-as'})
+ROOT_CERT_FLAGS = frozenset({'!custom-root', '!new-root', '!root-cert', '!fake-root', '!poses-as'})
 
 
 def _cert_links(upload_id, lines, known, index):

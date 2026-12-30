@@ -275,6 +275,7 @@ def _spor_flagged_paths(bodies, detections):
             # A SUMMARY line's sub-lines (a download's addresses, a Defender
             # detection's items) are on its unfolded line already.
             continue
+        body = spor_log.strip_aggr_mark(body)   # the mark after the flags is no flag
         cut = body.find(spor_log.FLAGS_MARK)
         loud = cut != -1 and any(flag not in spor_log.QUIET_FLAGS for flag in body[cut:].split()[1:])
         line_flags = body[cut:].split() if cut != -1 else []

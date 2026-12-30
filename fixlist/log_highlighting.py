@@ -313,8 +313,11 @@ def _split_cr(raw):
     return raw, ''
 
 
-def _mk(no, tokens, cr=''):
+def _mk(no, tokens, cr='', mark=''):
+    """A line of its tokens; `mark`: a dimmed end (a Spor line's " ~")."""
     tokens = [t for t in tokens if t[1]]
+    if mark:
+        tokens.append(('hl-dim', mark))
     if cr:
         tokens.append(('', cr))
     return Line(no, tokens)
@@ -1096,6 +1099,11 @@ def _highlight_spor(lines):
             else:
                 b.add(_mk(no, [('hl-subheader' if stripped.endswith(':') else 'hl-dim', body)], cr))
             continue
+        # The whitelist trial's mark is no part of the flags or the last value. A
+        # history row's command can end in " ~" itself ("cd ~"): only after flags.
+        command_row = _SPOR_HISTORY_RE.match(body) and spor_log.FLAGS_MARK not in body
+        plain = body if command_row else spor_log.strip_aggr_mark(body)
+        mark, body = body[len(plain):], plain
         files = section == spor_log.SECTION_FILES
         defender = section in (spor_log.SECTION_DEFENDER, spor_log.SECTION_SUMMARY, spor_log.SECTION_TIMELINE)
         m = _SPOR_SUB_RE.match(body)
@@ -1104,19 +1112,19 @@ def _highlight_spor(lines):
             if key[:-1] in spor_log.DOWNLOAD_KEYS:
                 # The whole address is one URL (with or without scheme), so
                 # hex in a host or path is no hash.
-                b.add(_mk(no, [('', lead), ('hl-key', key)] + _spor_url_tokens(rest), cr))
+                b.add(_mk(no, [('', lead), ('hl-key', key)] + _spor_url_tokens(rest), cr, mark))
                 continue
             if key == 'why:':
                 # Spor 0.16.0: why a flag that stands for several cases fired, as plain text
-                b.add(_mk(no, [('', lead), ('hl-key', key), ('hl-dim', rest)], cr))
+                b.add(_mk(no, [('', lead), ('hl-key', key), ('hl-dim', rest)], cr, mark))
                 continue
             tokens = _spor_item_tokens(rest, files, defender, section, command=key == 'arguments:')
             if files and key == 'version:':
                 tokens = _spor_thumbprint_tokens(tokens, version_line=True)
-            b.add(_mk(no, [('', lead), ('hl-key', key)] + tokens, cr))
+            b.add(_mk(no, [('', lead), ('hl-key', key)] + tokens, cr, mark))
             continue
         if body[:1].isspace():
-            b.add(_mk(no, _inline(body), cr))
+            b.add(_mk(no, _inline(body), cr, mark))
             continue
         m = _SPOR_HISTORY_RE.match(body)
         if m:
@@ -1127,10 +1135,10 @@ def _highlight_spor(lines):
                 flag_tokens = [('', ' ')] + _spor_flag_tokens(command[cut + 1:])
                 command = command[:cut]
             tag_cls = 'hl-sev-w' if tag == '[suspicious]' else 'hl-accent'
-            b.add(_mk(no, [('hl-dim', number), ('', gap), (tag_cls, tag), ('', gap2), ('', command)] + flag_tokens, cr))
+            b.add(_mk(no, [('hl-dim', number), ('', gap), (tag_cls, tag), ('', gap2), ('', command)] + flag_tokens, cr, mark))
             continue
         tokens = _spor_item_tokens(body, files, defender, section, syntax=spor_log.log_syntax_line(lines, i))
-        b.add(_mk(no, _spor_thumbprint_tokens(tokens) if files else tokens, cr))
+        b.add(_mk(no, _spor_thumbprint_tokens(tokens) if files else tokens, cr, mark))
         if section == spor_log.SECTION_SUMMARY:
             _spor_summary_item(b, no, _split_cr(unfolded[i])[0], profile)
         elif files:

@@ -144,10 +144,11 @@ _TAGS_RE = re.compile(r'^((?:' + TAG_GROUP + r' ){0,4}' + TAG_GROUP + r')(?: |$)
 _TAG_GROUP_RE = re.compile(TAG_GROUP)
 FLAGS_MARK = ' <==== '
 # Spor logs of 0.10.0 to 0.21.0 end the lines of the records its aggressive
-# whitelist (-aggressive, a command line trial) would hide with " ~". Since
-# 0.22.0 the normal whitelist hides those records, so new logs have no mark;
-# old logs keep it. Parsers and rules read the line without it; the log view
-# shows it.
+# whitelist (-aggressive, a command line trial) would hide with " ~". 0.22.0 to
+# 0.24.1 hide those records and have no mark. Since 0.25.0 flagged lines a new
+# whitelist rule on trial would hide end with it, after their flags
+# ("<==== !upload ~"). Parsers and rules read the line without it; the log view
+# shows it dimmed. A marked line counts and rates like any other.
 AGGR_MARK = ' ~'
 _PATH_START_RE = re.compile(r'^(?:[A-Za-z]:\\|\\\\)')
 # Spor writes some service / task targets with forward slashes as the registry
