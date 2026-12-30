@@ -14,7 +14,8 @@ analyzer fills it in on insert (applySpeechPlaceholders in shared.js) from the
 The log page's "copy secure accounts" button copies the whole filled speech
 (views/speeches.py account_reply_for, fill_account_advice here).
 
-The catalog is plain data. Each entry lists the apps that bring it up; an app
+The catalog is plain data. Each entry lists the apps that bring it up (entries
+marked `always`, i.e. Google, come up in every log); an app
 is found by its program / Store package name, its browser extension name or
 Chromium extension ID, or a file path. Program patterns are anchored at the
 start of the name where vendors use a fixed one, so a short name ("Signal",
@@ -50,6 +51,8 @@ class AdviceEntry:
     title: str
     text: str
     apps: dict = field(default_factory=dict)
+    # Shown even when none of the apps is found: nearly everyone has the account.
+    always: bool = False
 
 
 def _bullets(*lines):
@@ -91,6 +94,7 @@ CATALOG = (
     AdviceEntry(
         key='google',
         title='**Google / Gmail**',
+        always=True,
         apps={
             'Google Chrome': App(programs=r'^Google Chrome\b'),
             'Google Drive': App(programs=r'^Google Drive\b'),
@@ -1081,8 +1085,9 @@ def account_advice_for(payload):
     """`{'text', 'sections'}` for an analysis of a FRST / Addition log, else None.
 
     `text` holds the fitting sections in catalog order, separated by blank
-    lines ('' when none fits); `sections` lists `{'key', 'title', 'found'}`
-    for each, `found` being the names of the apps that brought it up.
+    lines; `sections` lists `{'key', 'title', 'found'}` for each, `found` being
+    the names of the apps that brought it up. Entries marked `always` are
+    included even when none was found (`found` is then empty).
     """
     if not isinstance(payload, dict) or payload.get('log_type') not in ANALYZED_LOG_TYPES:
         return None
@@ -1090,8 +1095,8 @@ def account_advice_for(payload):
     sections = []
     blocks = []
     for entry_index, entry in enumerate(CATALOG):
-        apps = found.get(entry_index)
-        if not apps:
+        apps = found.get(entry_index, [])
+        if not apps and not entry.always:
             continue
         title = entry.title.replace('{found}', ', '.join(apps))
         sections.append({'key': entry.key, 'title': title, 'found': apps})

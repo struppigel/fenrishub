@@ -65,7 +65,8 @@ class AccountReplyButtonTests(UploadedLogSharedSetupMixin, TestCase):
     def test_copies_the_speech_filled_for_the_log(self):
         self._speech()
         text = self._text(self._log(STEAM, DISCORD))
-        self.assertTrue(text.startswith('Intro\n\n**Discord**\n\n* '))
+        self.assertTrue(text.startswith('Intro\n\n**Google / Gmail**\n\n* '))
+        self.assertIn('\n\n**Discord**\n\n* ', text)
         self.assertIn('\n\n**Steam**\n\n* ', text)
         self.assertNotIn('{ACCOUNT_ADVICE}', text)
 
@@ -81,9 +82,12 @@ class AccountReplyButtonTests(UploadedLogSharedSetupMixin, TestCase):
         for title in ('**Steam**', 'MetaMask', 'Telegram'):
             self.assertIn(title, before)
 
-    def test_speech_without_a_fitting_section_keeps_its_own_text(self):
+    def test_log_without_known_apps_gets_only_the_google_section(self):
         self._speech(content='Intro\n\n{ACCOUNT_ADVICE}\n\nBye')
-        self.assertEqual(self._text(self._log()), 'Intro\n\nBye')
+        text = self._text(self._log())
+        self.assertTrue(text.startswith('Intro\n\n**Google / Gmail**\n\n* '))
+        self.assertTrue(text.endswith('\n\nBye'))
+        self.assertEqual(text.count('\n\n**'), 1)
 
     def test_line_breaks_of_a_speech_from_the_web_form(self):
         self._speech(content='Intro\r\n\r\n{ACCOUNT_ADVICE}\r\n\r\nBye')

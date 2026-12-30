@@ -40,7 +40,9 @@ def _advice(*lines, log_type='FRST&Addition'):
 
 
 def _keys(advice):
-    return [section['key'] for section in advice['sections']]
+    """Keys of the sections an app in the log brought up. The Google section is
+    in every reply, so it counts here only when one of its apps was found."""
+    return [section['key'] for section in advice['sections'] if section['found']]
 
 
 class AccountAdviceTests(TestCase):
@@ -55,13 +57,15 @@ class AccountAdviceTests(TestCase):
 
     def test_sections_are_separated_by_one_blank_line(self):
         text = _advice(STEAM, DISCORD)['text']
-        self.assertTrue(text.startswith('**Discord**\n\n* '))
+        self.assertTrue(text.startswith('**Google / Gmail**\n\n* '))
+        self.assertIn('\n\n**Discord**\n\n* ', text)
         self.assertIn('\n\n**Steam**\n\n* ', text)
         self.assertNotIn('\n\n\n', text)
 
     def test_found_names_are_listed_in_catalog_order_once(self):
         advice = _advice(METAMASK, METAMASK_FIREFOX, METAMASK_BY_ID, EXODUS_TASK)
-        crypto = advice['sections'][0]
+        self.assertEqual([section['key'] for section in advice['sections']], ['google', 'crypto'])
+        crypto = advice['sections'][1]
         self.assertEqual(crypto['found'], ['Exodus', 'MetaMask'])
         self.assertEqual(crypto['title'], '**Crypto wallets (Exodus, MetaMask)**')
 
@@ -95,9 +99,17 @@ class AccountAdviceTests(TestCase):
             with self.subTest(line=line):
                 self.assertEqual(_keys(_advice(line)), ['samsung'])
 
-    def test_nothing_found_gives_empty_text(self):
+    def test_google_section_is_always_there(self):
         advice = _advice(_program('7-Zip 24.08 (x64)'), 'random line')
-        self.assertEqual(advice, {'text': '', 'sections': []})
+        self.assertEqual(advice['sections'], [{'key': 'google', 'title': '**Google / Gmail**', 'found': []}])
+        self.assertTrue(advice['text'].startswith('**Google / Gmail**\n\n* '))
+        self.assertIn('https://script.google.com', advice['text'])
+
+    def test_google_section_appears_once_when_chrome_is_found(self):
+        advice = _advice(CHROME)
+        self.assertEqual([section['key'] for section in advice['sections']], ['google'])
+        self.assertEqual(advice['sections'][0]['found'], ['Google Chrome'])
+        self.assertEqual(advice['text'].count('**Google / Gmail**'), 1)
 
     def test_lookalike_names_do_not_match(self):
         for name in ('Signal Hound Spike', 'Line 6 Helix', 'Steam Cleaner', 'Opera Mail', 'KeePassXC',
@@ -129,6 +141,12 @@ class AccountAdviceCatalogTests(SimpleTestCase):
     def test_keys_are_unique(self):
         keys = [entry.key for entry in CATALOG]
         self.assertEqual(len(keys), len(set(keys)))
+
+    def test_only_google_is_always_shown(self):
+        always = [entry for entry in CATALOG if entry.always]
+        self.assertEqual([entry.key for entry in always], ['google'])
+        # Such a title cannot list the apps found: there may be none.
+        self.assertNotIn('{found}', always[0].title)
 
     def test_every_entry_has_apps_and_every_app_a_detector(self):
         for entry in CATALOG:
