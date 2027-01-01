@@ -498,7 +498,7 @@ def _apply_rule_statuses(uploaded_log, highlight, viewer=None):
     Only the cached analysis is read (the same rule set the uploads list
     counts use); the request never runs the analyzer. A missing or stale
     cache (e.g. written by an older analyzer) keeps the syntax colours for
-    now and is refreshed in the background for the next page load.
+    now; view_uploaded_log has it made in the background for the next page load.
 
     An FRST log gets the rules' title and stat boxes as always. Any other log
     type keeps its highlighter's own colours, title and stats: only lines it
@@ -528,8 +528,6 @@ def _apply_rule_statuses(uploaded_log, highlight, viewer=None):
             logger.exception('Attaching the line tags failed for %s', uploaded_log.upload_id)
     summary_before = len(highlight.summary)
     applied = payload is not None and apply_analysis_statuses(highlight, uploaded_log.content, payload)
-    if not applied:
-        schedule_cached_analysis_refresh(uploaded_log, rule_set_key)
     if uploaded_log.log_type not in UploadedLog.ANALYZED_LOG_TYPES:
         if len(highlight.summary) > summary_before:
             highlight.summary_title = f'{highlight.summary_title} and {label}' if highlight.summary_title else label
@@ -726,8 +724,12 @@ def view_uploaded_log(request, upload_id):
 
     # After the page is built, so it never reads a half-written analysis. A
     # changed log type already started one above.
-    if not type_changed:
-        schedule_view_rescan(uploaded_log, _page_rule_set_key(uploaded_log, request.user))
+    page_key = _page_rule_set_key(uploaded_log, request.user)
+    rescanning = not type_changed and schedule_view_rescan(uploaded_log, page_key)
+    # The rescan makes a missing analysis too. Where none was started (a trashed
+    # log, say) the page's analysis is made alone.
+    if not rescanning and analysis is None and highlight is not None and is_analyzed_log_type(uploaded_log.log_type):
+        schedule_cached_analysis_refresh(uploaded_log, page_key)
     return response
 
 

@@ -1,6 +1,7 @@
 """Upload merge and soft-delete utilities."""
 import json
 import logging
+import threading
 
 from django.conf import settings
 from django.core.serializers.json import DjangoJSONEncoder
@@ -85,6 +86,16 @@ def get_or_compute_upload_analysis(uploaded_log: UploadedLog, rule_set_key: str)
     return payload, True
 
 
+# An analysis takes up to seconds of CPU that page loads in this process need
+# too: the ones started by looking at logs (view rescans, missing or outdated
+# analyses) run one after the other. Uploads do not wait for them.
+_view_analysis_turn = threading.Lock()
+# How long a log counts as being analyzed: longer than it may wait for its turn.
+_VIEW_ANALYSIS_LOCK_SECONDS = 1800
+# After a failure page loads wait this long before they try again.
+_FAILED_REFRESH_PAUSE_SECONDS = 300
+
+
 def _refresh_lock_key(upload_pk: int, rule_set_key: str) -> str:
     return f'analysis-refresh:{upload_pk}:{rule_set_key}'
 
@@ -106,6 +117,12 @@ def _refresh_cached_analysis_in_thread(upload_pk: int, rule_set_key: str, force:
             cache.delete(_refresh_lock_key(upload_pk, rule_set_key))
     except Exception:
         logger.exception('Background analysis cache refresh failed (upload_pk=%s)', upload_pk)
+        cache.touch(_refresh_lock_key(upload_pk, rule_set_key), _FAILED_REFRESH_PAUSE_SECONDS)
+
+
+def _refresh_cached_analysis_in_turn(upload_pk: int, rule_set_key: str, force: bool) -> None:
+    with _view_analysis_turn:
+        _refresh_cached_analysis_in_thread(upload_pk, rule_set_key, force)
 
 
 def schedule_cached_analysis_refresh(upload: UploadedLog, rule_set_key: str, force: bool = False) -> bool:
@@ -117,13 +134,13 @@ def schedule_cached_analysis_refresh(upload: UploadedLog, rule_set_key: str, for
     Returns True when a refresh was started."""
     from django.core.cache import cache
 
-    if not cache.add(_refresh_lock_key(upload.pk, rule_set_key), 1, timeout=300):
+    if not cache.add(_refresh_lock_key(upload.pk, rule_set_key), 1, timeout=_VIEW_ANALYSIS_LOCK_SECONDS):
         return False
     if getattr(settings, 'TESTING', False):
         _refresh_cached_analysis_in_thread(upload.pk, rule_set_key, force)
         return True
     background.start(
-        _refresh_cached_analysis_in_thread, upload.pk, rule_set_key, force, name=f'analysis-refresh-{upload.pk}',
+        _refresh_cached_analysis_in_turn, upload.pk, rule_set_key, force, name=f'analysis-refresh-{upload.pk}',
     )
     return True
 
@@ -189,7 +206,12 @@ def _rescan_viewed_log(upload_pk: int, viewer_key: str) -> None:
 
     upload = UploadedLog.objects.get(pk=upload_pk)
     stats_keys = {SHARED_RULE_SET_KEY, resolve_effective_rule_set_key(upload)}
-    if any(_analysis_if_changed(upload, key) is not None for key in stats_keys):
+    # Without a usable analysis there is nothing to compare: the recalculation
+    # makes it, and analyzing first would do the same work twice.
+    if (
+        any(get_fresh_cached_analysis(upload, key) is None for key in stats_keys)
+        or any(_analysis_if_changed(upload, key) is not None for key in stats_keys)
+    ):
         # The recalculation drops the analyses without turned off statuses:
         # make them again, or their helpers find the log without verdicts.
         other_keys = set(UploadedLogAnalysis.objects.filter(
@@ -208,11 +230,55 @@ def _rescan_lock_key(upload_pk: int, viewer_key: str) -> str:
     return f'view-rescan:{upload_pk}:{viewer_key}'
 
 
+_RESCAN_STAMP_SECONDS = 24 * 3600
+
+
+def _rescan_stamp_key(upload_pk: int, viewer_key: str) -> str:
+    return f'view-rescan-done:{upload_pk}:{viewer_key}'
+
+
+def _rescan_stamp(upload: UploadedLog):
+    """What the result of a view rescan depends on, or None when unknown.
+
+    Both the rules version (facts, exclusions, rule sets) and the rules'
+    fingerprint: not every path that writes rules bumps the version. The
+    analyzer's code is not in it: stamps are kept in this process's cache,
+    which a deploy clears."""
+    from .analyzer import _current_rules_version
+    from .tagging import _rules_fingerprint
+
+    version = _current_rules_version()
+    if version is None:
+        return None
+    return (
+        upload.content_hash, upload.log_type, resolve_effective_rule_set_key(upload), version, _rules_fingerprint(),
+    )
+
+
+def _rescan_is_current(upload: UploadedLog, viewer_key: str) -> bool:
+    """Whether the last view rescan already used the current rules and text, and its result is still there."""
+    from django.core.cache import cache
+
+    from .tagging import fresh_analyses_any_key
+
+    done = cache.get(_rescan_stamp_key(upload.pk, viewer_key))
+    return (
+        done is not None
+        and done == _rescan_stamp(upload)
+        and fresh_analyses_any_key([upload.pk]).filter(rule_set_key=viewer_key).exists()
+    )
+
+
 def _rescan_viewed_log_in_thread(upload_pk: int, viewer_key: str) -> None:
     from django.core.cache import cache
 
     try:
-        _rescan_viewed_log(upload_pk, viewer_key)
+        with _view_analysis_turn:
+            # Taken first: a rule saved during the rescan leaves an outdated stamp.
+            stamp = _rescan_stamp(UploadedLog.objects.defer('content').get(pk=upload_pk))
+            _rescan_viewed_log(upload_pk, viewer_key)
+        if stamp is not None:
+            cache.set(_rescan_stamp_key(upload_pk, viewer_key), stamp, timeout=_RESCAN_STAMP_SECONDS)
     except Exception:
         logger.exception('Background rescan of a viewed log failed (upload_pk=%s)', upload_pk)
     finally:
@@ -222,13 +288,16 @@ def _rescan_viewed_log_in_thread(upload_pk: int, viewer_key: str) -> None:
 def schedule_view_rescan(upload: UploadedLog, viewer_key: str) -> bool:
     """Rescan a log someone opened, off the request thread, so the next load shows
     the verdicts and stats of the current rules. `viewer_key` is the rule set key
-    the page shows. One rescan at a time per log and key; none for trashed logs
-    and log types the rules do not apply to. Returns True when one was started."""
+    the page shows. One rescan at a time per log and key; none for trashed logs,
+    for log types the rules do not apply to, and when neither the log nor the
+    rules changed since the last one. Returns True when one was started."""
     from django.core.cache import cache
 
     if upload.deleted_at is not None or not is_analyzed_log_type(upload.log_type):
         return False
-    if not cache.add(_rescan_lock_key(upload.pk, viewer_key), 1, timeout=300):
+    if _rescan_is_current(upload, viewer_key):
+        return False
+    if not cache.add(_rescan_lock_key(upload.pk, viewer_key), 1, timeout=_VIEW_ANALYSIS_LOCK_SECONDS):
         return False
     if getattr(settings, 'TESTING', False):
         _rescan_viewed_log_in_thread(upload.pk, viewer_key)

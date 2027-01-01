@@ -14,9 +14,10 @@ from django.utils import timezone
 from .. import centralbox, centralbox_auto
 from ..analyzer import ANALYSIS_PAYLOAD_FORMAT
 from ..case_correlations import correlations_for_upload
+from ..correlations.forward import _signature
 from ..models import (
-    CentralboxAutoQueue, CentralboxFreshLookup, CorrelationCache, HashAlias, InfectionCase, InfectionCaseLog,
-    SiteConfig, UploadedLogAnalysis, UploadedLogFileHash,
+    CentralboxAutoQueue, CentralboxFreshLookup, CorrelationCache, HashAlias, HashVerdict, InfectionCase,
+    InfectionCaseLog, SiteConfig, UploadedLogAnalysis, UploadedLogFileHash,
 )
 from .factories import make_uploaded_log, make_user
 from .test_case_correlations import FRST, MB_EVIL, OTHER_LINE, RUN_LINE, cache_analysis
@@ -38,6 +39,46 @@ class CacheRaceTests(TestCase):
         with mock.patch.object(CorrelationCache.objects, 'update_or_create', side_effect=IntegrityError('race')):
             result = correlations_for_upload(frst, user)
         self.assertEqual(list(result['lines']), [RUN_LINE])
+
+
+class SignatureTests(TestCase):
+    """A verdict outdates the correlations however a related log names the file."""
+
+    def setUp(self):
+        self.frst = make_uploaded_log('frst-log', log_type='FRST', content=FRST)
+        self.related = make_uploaded_log('related-log', log_type='Malwarebytes', content='related')
+        self.other = make_uploaded_log('other-log', log_type='Malwarebytes', content='other')
+        UploadedLogFileHash.objects.all().delete()
+
+    def signature(self):
+        return _signature(self.frst, [self.related.pk], 'user', 'bob')
+
+    def assert_verdict_counts(self, expected=True):
+        before = self.signature()
+        self.assertEqual(self.signature(), before)
+        now = timezone.now()
+        HashVerdict.objects.create(sha256=sha(1), state='known', verdict='malicious', checked_at=now, next_check_at=now)
+        self.assertEqual(self.signature() != before, expected)
+
+    def test_own_sha256(self):
+        UploadedLogFileHash.objects.create(line_no=1, anchor_line_no=1, upload=self.related, sha256=sha(1))
+        self.assert_verdict_counts()
+
+    def test_md5_paired_in_another_log(self):
+        UploadedLogFileHash.objects.create(line_no=1, anchor_line_no=1, upload=self.related, md5=MD5)
+        UploadedLogFileHash.objects.create(line_no=1, anchor_line_no=1, upload=self.other, md5=MD5, sha256=sha(1))
+        self.assert_verdict_counts()
+
+    def test_md5_answered_by_centralbox(self):
+        UploadedLogFileHash.objects.create(line_no=1, anchor_line_no=1, upload=self.related, md5=MD5)
+        now = timezone.now()
+        HashAlias.objects.create(md5=MD5, sha256=sha(1), checked_at=now, next_check_at=now)
+        self.assert_verdict_counts()
+
+    def test_unrelated_hash(self):
+        UploadedLogFileHash.objects.create(line_no=1, anchor_line_no=1, upload=self.related, md5=MD5)
+        UploadedLogFileHash.objects.create(line_no=1, anchor_line_no=1, upload=self.other, sha256=sha(1))
+        self.assert_verdict_counts(False)
 
 
 @override_settings(CENTRALBOX_API_KEY=SERVER_KEY, CENTRALBOX_CALLS_PER_MINUTE=1000,

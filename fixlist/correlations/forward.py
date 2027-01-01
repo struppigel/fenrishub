@@ -16,7 +16,7 @@ import logging
 import ntpath
 
 from django.db import IntegrityError, transaction
-from django.db.models import Count, Max, Q
+from django.db.models import Count, Max
 
 from ..analyzer import ANALYSIS_PAYLOAD_FORMAT
 from ..correlation_keys import MATCH_HOST, MATCH_PATH, is_path_key, line_keys
@@ -80,19 +80,20 @@ def _signature(uploaded_log, upload_ids, scope, name):
     # The related logs' own hash rows: they are rebuilt after the upload (in
     # the background, with the stats), without changing the content hash.
     rows_state = rows.aggregate(n=Count('pk'), latest=Max('pk'))
-    md5s = rows.exclude(md5='').values('md5')
+    # Fetched once: as subqueries the database would join them again in every
+    # query below, which took half a second.
+    md5s = set(rows.exclude(md5='').values_list('md5', flat=True))
+    sha256s = set(rows.exclude(sha256='').values_list('sha256', flat=True))
+    pairs = UploadedLogFileHash.objects.filter(md5__in=md5s).exclude(sha256='')
+    pairs_changed = pairs.aggregate(latest=Max('pk'))['latest']
+    sha256s.update(pairs.values_list('sha256', flat=True).distinct())
+    aliases = HashAlias.objects.filter(md5__in=md5s)
+    aliases_changed = aliases.aggregate(latest=Max('checked_at'))['latest']
+    sha256s.update(aliases.exclude(sha256='').values_list('sha256', flat=True))
     # The SHA256s of the related logs, plus those their MD5s stand for
     # (pairs seen in any log, and centralbox's MD5 answers): a newer verdict
     # for any of them changes the correlations.
-    verdicts_changed = HashVerdict.objects.filter(
-        Q(sha256__in=rows.exclude(sha256='').values('sha256'))
-        | Q(sha256__in=UploadedLogFileHash.objects.filter(md5__in=md5s).exclude(sha256='').values('sha256'))
-        | Q(sha256__in=HashAlias.objects.filter(md5__in=md5s).exclude(sha256='').values('sha256')),
-    ).aggregate(latest=Max('checked_at'))['latest']
-    aliases_changed = HashAlias.objects.filter(md5__in=md5s).aggregate(latest=Max('checked_at'))['latest']
-    pairs_changed = UploadedLogFileHash.objects.filter(md5__in=md5s).exclude(sha256='').aggregate(
-        latest=Max('pk'),
-    )['latest']
+    verdicts_changed = HashVerdict.objects.filter(sha256__in=sha256s).aggregate(latest=Max('checked_at'))['latest']
     # The machine signals of the upload and its related logs (same-system
     # badges): rebuilt with the stats, like the hash rows.
     signals_state = UploadedLogMachineSignal.objects.filter(
