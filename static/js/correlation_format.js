@@ -121,6 +121,8 @@ window.CorrelationFormat = (function () {
         // Spor 0.6.0 USB DRIVES: what autorun.inf starts, a file a shortcut's arguments name (a worm's hidden copy)
         if (entry.role === 'target' && /\\autorun\.inf$/i.test(parent)) return 'started by ' + parent;
         if (entry.role === 'argument file' && parent) return 'in the arguments of ' + parent;
+        // Spor 0.26.0: a file next to the program of a suspicious Run entry (parent = the entry)
+        if (entry.role === 'folder file' && parent) return 'next to the program of ' + parent;
         if (entry.role === 'icon file' && parent) return 'icon of ' + parent;
         if (entry.role === 'item list target' && parent) return 'item list target of ' + parent;
         if (entry.role === 'target') return 'pointed at';

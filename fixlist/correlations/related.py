@@ -131,7 +131,7 @@ def _inside_what(entry):
         return _INSIDE_WHAT.get(entry['kind'], entry['kind'])
     role = entry.get('role') or ''
     if ' ' in role:
-        return role
+        return role + 's' if role.endswith(' file') else role   # "3 folder files: ..."
     section = entry.get('section') or ''
     return f'mentions in {section}' if section else 'mentions'
 

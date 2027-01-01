@@ -418,9 +418,11 @@ def line_path(text, *, sub_line=None):
 # (A FILES line's "file: md5 ...; size ..." names no path, and is a detail.)
 # Spor 0.16.0: "then:" a file that followed a Run dialog command (ClickFix),
 # "package:" a package Action1 deployed (REMOTE ACCESS).
+# Spor 0.26.0: "folder file:" a file next to a suspicious Run entry's program.
 _OTHER_FILE_KEYS = frozenset({
     'file', 'process', 'resource', 'dll', 'module', 'loaded', 'path', 'script', 'files', 'folder',
     'action', 'exe', 'icon file', 'argument file', 'item list target', 'group', 'then', 'near', 'package',
+    'folder file',
 })
 
 

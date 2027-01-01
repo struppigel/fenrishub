@@ -192,9 +192,12 @@ _SOFTWARE_FOLDER_RE = re.compile(r'(?:^|; )folder ([^;]{1,400})')
 # the Run dialog within 2 minutes (a ClickFix chain's dropped scripts).
 # Spor 0.20.0: "then:" also under a RUN line anchored on a run of the tool, and
 # "near: <time> [NEW] <path>", a new script in the SRUM hour of curl's SRU line.
+# Spor 0.26.0: "folder file: <path> [status] => N bytes; hidden", a file next to
+# the program of a suspicious Run entry (or "no DLL in the folder", "+N more").
 _PATH_SUB_KEYS = frozenset({
     'loaded', 'path', 'target', 'entry', 'files', 'dll', 'module', 'script',
     'argument file', 'icon file', 'item list target', 'group', 'action', 'then', 'near',
+    'folder file',
 })
 # REMOTE ACCESS "[RMM folder]" lines (Spor 0.6.0): "exe: <path>", "file: <time> <path>";
 # Spor 0.16.0: "program: <path>", a remote tool's other programs (a rebranded
