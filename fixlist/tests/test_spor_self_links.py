@@ -9,6 +9,7 @@ from django.test import TestCase
 from django.urls import reverse
 from django.utils import timezone
 
+from .. import spor_log
 from ..correlations import spor_self
 from ..models import HashVerdict, LogTypeDetectionRule
 from ..correlations.spor_self import compute, self_links, self_status
@@ -363,3 +364,32 @@ class PageTests(TestCase):
         self.spor.content = s.SPOR_V2
         self.spor.content_hash = 'other'
         self.assertIsNot(spor_self.for_upload(self.spor), first)
+
+    def test_logs_pushed_out_are_kept_compressed(self):
+        first = spor_self.for_upload(self.spor)
+        cache = spor_self._LinkCache(live=1, packed=2)
+        for key in 'abcd':
+            cache.put(key, first)
+        self.assertEqual([key in cache for key in 'abcd'], [False, True, True, True])
+        self.assertIsNone(cache.get('a'))
+        self.assertIs(cache.get('d'), first)
+        restored = cache.get('b')
+        self.assertIsNot(restored, first)
+        self.assertEqual(restored.as_dict(), first.as_dict())
+        self.assertEqual(restored.codes, first.codes)
+        self.assertEqual(restored.marked_lines(), first.marked_lines())
+        self.assertIs(cache.get('b'), restored)
+        cache.clear()
+        self.assertNotIn('b', cache)
+
+    def test_the_items_of_a_log_are_split_once(self):
+        lines = s.SPOR_V2.split('\n')
+        known = spor_log.known_paths(lines)
+        first = list(spor_log.iter_section_items(lines, known))
+        with mock.patch('fixlist.spor_log.split_item') as split:
+            self.assertEqual(list(spor_log.iter_section_items(lines, known)), first)
+        split.assert_not_called()
+        everything = list(spor_log.iter_section_items(lines, known, skip=frozenset()))
+        self.assertGreater(len(everything), len(first))
+        # Another log, or the same one with other known paths, is read anew.
+        self.assertEqual(list(spor_log.iter_section_items(list(lines), dict(known))), first)

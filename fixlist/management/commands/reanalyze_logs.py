@@ -42,13 +42,14 @@ def untagged_pks(pks):
 
 class Command(BaseCommand):
     help = (
-        'Reanalyzes every (non-deleted) uploaded log of one log type: recomputes its '
+        'Reanalyzes every (non-deleted) uploaded log of one log type or of all: recomputes its '
         'analysis stats, cached analyses, line tags and stat snapshot. Runs at low priority.'
     )
 
     def add_arguments(self, parser):
-        parser.add_argument('--log-type', required=True,
-                            help='Exact log type to reanalyze, e.g. FRST.')
+        which = parser.add_mutually_exclusive_group(required=True)
+        which.add_argument('--log-type', help='Exact log type to reanalyze, e.g. FRST.')
+        which.add_argument('--all-types', action='store_true', help='Reanalyze the logs of every type.')
         parser.add_argument('--only-untagged', action='store_true',
                             help='Only reanalyze logs that currently have no tags at all.')
         parser.add_argument('--dry-run', action='store_true',
@@ -66,15 +67,16 @@ class Command(BaseCommand):
         only_untagged = opts['only_untagged']
         chunk_size = max(1, opts['chunk_size'])
 
-        pks = list(
-            UploadedLog.objects.filter(log_type=log_type, deleted_at__isnull=True)
-            .order_by('pk').values_list('pk', flat=True)
-        )
+        logs = UploadedLog.objects.filter(deleted_at__isnull=True)
+        if not opts['all_types']:
+            logs = logs.filter(log_type=log_type)
+        pks = list(logs.order_by('pk').values_list('pk', flat=True))
         if only_untagged:
             pks = untagged_pks(pks)
 
+        kind = 'every type' if opts['all_types'] else f'type {log_type}'
         qualifier = ' without tags' if only_untagged else ''
-        self._progress(f'Found {len(pks)} log(s) of type {log_type}{qualifier}.')
+        self._progress(f'Found {len(pks)} log(s) of {kind}{qualifier}.')
         if opts['dry_run']:
             self.stdout.write('(dry-run: nothing reanalyzed)')
             return
@@ -97,6 +99,6 @@ class Command(BaseCommand):
                     self._progress(f'{processed}/{len(pks)} processed ({failed} failed)')
 
         self._progress(
-            f'Reanalyzed {done} log(s) of type {log_type}{qualifier}, '
+            f'Reanalyzed {done} log(s) of {kind}{qualifier}, '
             f'{failed} failed, in {time.monotonic() - started:.1f}s.'
         )

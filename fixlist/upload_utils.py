@@ -306,9 +306,10 @@ def schedule_view_rescan(upload: UploadedLog, viewer_key: str) -> bool:
     return True
 
 
-def start_reanalysis_process(log_type: str, only_untagged: bool) -> int:
-    """Start `manage.py reanalyze_logs` as a separate low-priority process; returns its pid."""
-    args = ['reanalyze_logs', '--log-type', log_type]
+def start_reanalysis_process(log_type: str | None, only_untagged: bool) -> int:
+    """Start `manage.py reanalyze_logs` for one log type (None: every type) as a
+    separate low-priority process; returns its pid."""
+    args = ['reanalyze_logs', *(['--all-types'] if log_type is None else ['--log-type', log_type])]
     if only_untagged:
         args.append('--only-untagged')
     return _start_command_process(args)

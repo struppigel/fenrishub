@@ -13,7 +13,7 @@
 <div id="content-main">
     <p>
         Recomputes analysis stats, cached analyses, line tags and stat snapshots for every
-        (non-deleted) log of the chosen type. The job runs in a separate process at low
+        (non-deleted) log of the chosen type, or of all types. The job runs in a separate process at low
         priority; progress is written to the server log.
     </p>
     {% if log_types %}
@@ -26,6 +26,7 @@
                     {% for row in log_types %}
                     <option value="{{ row.log_type }}">{{ row.log_type }} ({{ row.count }})</option>
                     {% endfor %}
+                    <option value="{{ all_log_types }}">All types ({{ total_count }})</option>
                 </select>
             </div>
             <div class="form-row">

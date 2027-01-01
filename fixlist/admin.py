@@ -1068,8 +1068,11 @@ class UploadedLogAdmin(admin.ModelAdmin):
         }
         return TemplateResponse(request, 'admin/fixlist/uploadedlog/rebuild_rows.html', context)
 
+    # The form's value for every log type: no log type is called that.
+    ALL_LOG_TYPES = '__all__'
+
     def reanalyze_view(self, request):
-        """Start a background reanalysis of every log of one type (manage.py reanalyze_logs)."""
+        """Start a background reanalysis of every log of one type, or of all (manage.py reanalyze_logs)."""
         if not self.has_change_permission(request):
             raise PermissionDenied
         log_types = list(
@@ -1080,14 +1083,16 @@ class UploadedLogAdmin(admin.ModelAdmin):
         if request.method == 'POST':
             log_type = request.POST.get('log_type', '')
             only_untagged = request.POST.get('only_untagged') == 'on'
-            if log_type not in {row['log_type'] for row in log_types}:
+            all_types = log_type == self.ALL_LOG_TYPES
+            if not all_types and log_type not in {row['log_type'] for row in log_types}:
                 self.message_user(request, 'Choose a log type from the list.', level=messages.ERROR)
                 return HttpResponseRedirect(reverse('admin:fixlist_uploadedlog_reanalyze'))
-            pid = start_reanalysis_process(log_type, only_untagged)
+            pid = start_reanalysis_process(None if all_types else log_type, only_untagged)
+            kind = 'all' if all_types else log_type
             qualifier = ' without tags' if only_untagged else ''
             self.message_user(
                 request,
-                f'Started reanalysis of {log_type} logs{qualifier} in the background (pid {pid}). '
+                f'Started reanalysis of {kind} logs{qualifier} in the background (pid {pid}). '
                 'Progress is written to the server log.',
                 level=messages.SUCCESS,
             )
@@ -1096,6 +1101,8 @@ class UploadedLogAdmin(admin.ModelAdmin):
         context = {
             **_admin_page_context(self, request, 'Reanalyze logs by type'),
             'log_types': log_types,
+            'all_log_types': self.ALL_LOG_TYPES,
+            'total_count': sum(row['count'] for row in log_types),
         }
         return TemplateResponse(request, 'admin/fixlist/uploadedlog/reanalyze.html', context)
 

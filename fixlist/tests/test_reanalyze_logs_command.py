@@ -4,7 +4,7 @@ from io import StringIO
 from unittest import mock
 
 from django.contrib.auth.models import User
-from django.core.management import call_command
+from django.core.management import CommandError, call_command
 from django.test import TestCase
 from django.urls import reverse
 from django.utils import timezone
@@ -12,6 +12,7 @@ from django.utils import timezone
 from ..analyzer import ANALYSIS_PAYLOAD_FORMAT
 from ..models import RuleTag, TagCategory, UploadedLog, UploadedLogAnalysis
 from ..rule_sets import SHARED_RULE_SET_KEY
+from ..upload_utils import start_reanalysis_process
 from .factories import make_rule
 
 
@@ -62,6 +63,29 @@ class ReanalyzeLogsCommandTests(TestCase):
         self.assertIn('Found 2 log(s) of type FRST.', out)
         self.assertIn('Reanalyzed 2 log(s)', out)
         self.lower_priority.assert_called_once()
+
+    def test_all_types(self):
+        _log('a')
+        _log('b', log_type='Spor')
+        _log('gone', log_type='Addition', deleted_at=timezone.now())
+        out = StringIO()
+        with mock.patch.object(UploadedLog, 'recalculate_analysis_stats', autospec=True) as recalc:
+            call_command('reanalyze_logs', '--all-types', stdout=out)
+        self.assertEqual([call.args[0].original_filename for call in recalc.call_args_list], ['a.txt', 'b.txt'])
+        self.assertIn('Found 2 log(s) of every type.', out.getvalue())
+
+    def test_needs_either_a_type_or_all_types(self):
+        for args in ([], ['--log-type', 'FRST', '--all-types']):
+            with self.subTest(args), self.assertRaises(CommandError):
+                call_command('reanalyze_logs', *args, stdout=StringIO())
+
+    def test_process_arguments(self):
+        with mock.patch('fixlist.upload_utils._start_command_process') as start:
+            start_reanalysis_process(None, True)
+            start_reanalysis_process('FRST', False)
+        self.assertEqual([call.args[0] for call in start.call_args_list], [
+            ['reanalyze_logs', '--all-types', '--only-untagged'], ['reanalyze_logs', '--log-type', 'FRST'],
+        ])
 
     def test_skips_soft_deleted_logs(self):
         kept = _log('kept')
@@ -169,6 +193,14 @@ class ReanalyzeAdminViewTests(TestCase):
         start.assert_called_once_with('FRST', True)
         self.assertRedirects(response, reverse('admin:fixlist_uploadedlog_changelist'))
         self.assertContains(response, 'pid 4242')
+
+    def test_all_types(self):
+        self.assertContains(self.client.get(self.url), 'All types (3)')
+        with mock.patch('fixlist.admin.start_reanalysis_process', return_value=7) as start:
+            response = self.client.post(self.url, {'log_type': '__all__'}, follow=True)
+
+        start.assert_called_once_with(None, False)
+        self.assertContains(response, 'Started reanalysis of all logs')
 
     def test_post_without_untagged_flag(self):
         with mock.patch('fixlist.admin.start_reanalysis_process', return_value=1) as start:

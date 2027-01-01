@@ -41,7 +41,9 @@ fallback the log page applies only to lines without any other status.
 """
 
 import logging
+import pickle
 import threading
+import zlib
 from collections import OrderedDict
 
 from .. import spor_log
@@ -255,41 +257,87 @@ class SelfLinks:
 # The links of the logs looked at last, per worker process: the info box asks
 # for one line at a time. Keyed by the log's content hash, so an edit of the
 # log is never answered from an old copy.
-_CACHE_SIZE = 3
-_cache = OrderedDict()
-_cache_lock = threading.Lock()
+class _LinkCache:
+    """The SelfLinks of the last logs. A big log's take up to 10 MB, a thirtieth
+    of that compressed: the last `live` logs are kept as they are, `packed`
+    older ones compressed (unpacking takes a fraction of computing them)."""
+
+    def __init__(self, live, packed):
+        self._live_size, self._packed_size = live, packed
+        self._live, self._packed = OrderedDict(), OrderedDict()
+        self._lock = threading.Lock()
+
+    def __contains__(self, key):
+        with self._lock:
+            return key in self._live or key in self._packed
+
+    def get(self, key):
+        with self._lock:
+            found = self._live.get(key)
+            if found is not None:
+                self._live.move_to_end(key)
+                return found
+            data = self._packed.get(key)
+        if data is None:
+            return None
+        # Only ever what put() packed in this process.
+        found = pickle.loads(zlib.decompress(data))
+        self.put(key, found)
+        return found
+
+    def put(self, key, links):
+        with self._lock:
+            self._live[key] = links
+            self._live.move_to_end(key)
+            if key in self._packed:
+                self._packed.move_to_end(key)
+            dropped = []
+            while len(self._live) > self._live_size:
+                old_key, old = self._live.popitem(last=False)
+                if old_key not in self._packed:
+                    dropped.append((old_key, old))
+        for old_key, old in dropped:
+            data = zlib.compress(pickle.dumps(old, pickle.HIGHEST_PROTOCOL), 1)
+            with self._lock:
+                self._packed[old_key] = data
+                while len(self._packed) > self._packed_size:
+                    self._packed.popitem(last=False)
+
+    def clear(self):
+        with self._lock:
+            self._live.clear()
+            self._packed.clear()
+
+
+_cache = _LinkCache(live=3, packed=40)
 
 
 def _cache_key(uploaded_log):
-    return (uploaded_log.pk, uploaded_log.content_hash or '')
+    return (uploaded_log.pk, uploaded_log.upload_id, uploaded_log.content_hash or '')
 
 
 def is_cached(uploaded_log):
     """True when this worker process has the log's SelfLinks already (for_upload
     answers at once, without reading the log)."""
-    with _cache_lock:
-        return _cache_key(uploaded_log) in _cache
+    return _cache_key(uploaded_log) in _cache
 
 
 def for_upload(uploaded_log):
     """The SelfLinks of a Spor log, from the cache when it has them. Never
     raises (None on an error)."""
     key = _cache_key(uploaded_log)
-    with _cache_lock:
+    try:
         found = _cache.get(key)
         if found is not None:
-            _cache.move_to_end(key)
             return found
-    try:
         found = compute(uploaded_log.upload_id, uploaded_log.content or '')
     except Exception:
         logger.exception('Spor self links failed for %s', getattr(uploaded_log, 'upload_id', '?'))
         return None
-    with _cache_lock:
-        _cache[key] = found
-        _cache.move_to_end(key)
-        while len(_cache) > _CACHE_SIZE:
-            _cache.popitem(last=False)
+    try:
+        _cache.put(key, found)
+    except Exception:
+        logger.exception('Keeping the Spor self links failed for %s', getattr(uploaded_log, 'upload_id', '?'))
     return found
 
 

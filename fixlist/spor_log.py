@@ -397,6 +397,8 @@ def iter_sections(lines):
     """(title, first line index, end index) per section, the banner at the first index."""
     found = []
     for index, raw in enumerate(lines):
+        if SECTION_PREFIX not in raw:   # nearly every line: a log is searched for its sections many times
+            continue
         title = section_title(_body(raw))
         if title:
             found.append((title, index))
@@ -1555,18 +1557,34 @@ def summary_item(body, known=None, profile=''):
 
 def iter_section_items(lines, known=None, skip=frozenset({SECTION_SUMMARY, SECTION_LEGEND})):
     """(line_no, section title, SporItem) of the item lines of every section
-    but `skip` (sub-lines left out)."""
+    but `skip` (sub-lines left out). The readers of one log (spor_source.build)
+    each go through them: the items are split once for the same list and
+    `known`, and shared, so a reader must not change them."""
+    global _last_items
     lines = unfold(lines)   # Spor 0.7.0+ sub-lines, back on their line
     if known is None:
         known = known_paths(lines)
-    profile = user_profile(lines, known)
-    for title, start, end in iter_sections(lines):
+    last = _last_items
+    if last[0] is not lines or last[1] != len(lines) or last[2] is not known:
+        last = _last_items = (lines, len(lines), known, user_profile(lines, known), list(iter_sections(lines)), {})
+    profile, sections, items_by_start = last[3:]
+    for title, start, end in sections:
         if title in skip or title.startswith(('Spor', 'End of log')):
             continue
-        for index in range(start + 1, end):
-            body = _body(lines[index])
-            if _is_item_line(body):
-                yield index + 1, title, split_item(body, known, profile)
+        items = items_by_start.get(start)
+        if items is None:
+            items = []
+            for index in range(start + 1, end):
+                body = _body(lines[index])
+                if _is_item_line(body):
+                    items.append((index + 1, title, split_item(body, known, profile)))
+            items_by_start[start] = items
+        yield from items
+
+
+# (lines, their count, known, user_profile, sections, {section start: its
+# items}) of the last log iter_section_items read.
+_last_items = (None, 0, None, '', [], {})
 
 
 # ---------------------------------------------------------------------------
