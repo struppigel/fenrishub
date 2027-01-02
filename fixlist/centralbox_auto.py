@@ -405,7 +405,7 @@ def ensure_auto_drainer():
         until = _take_lease()
         if until is None:
             return False
-        background.start(_drain_in_thread, until, name='centralbox-auto-fresh')
+        background.start(_drain_in_thread, until, name='centralbox-auto-fresh', wait_on_exit=False)
         return True
     except Exception:
         logger.exception('Starting the automatic fresh lookup drainer failed')

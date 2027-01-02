@@ -2,5 +2,5 @@
 buildCommand = "python manage.py collectstatic --noinput"
 
 [deploy]
-preDeployCommand = "python manage.py test --parallel --noinput && python manage.py migrate && python manage.py ensure_superuser"
-startCommand = "gunicorn fenrishub.wsgi:application --bind 0.0.0.0:$PORT --timeout 280"
+preDeployCommand = "python manage.py test --parallel 4 --noinput && python manage.py migrate && python manage.py ensure_superuser"
+startCommand = "env MALLOC_ARENA_MAX=2 gunicorn fenrishub.wsgi:application --bind 0.0.0.0:$PORT --timeout 280"
